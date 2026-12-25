@@ -443,7 +443,7 @@ class App {
     fx.uGlow.value = foe.weakened && !foe.stoodUp ? 0.25 : 1;
     if (struck > 0) {
       fx.uWash.value.copy(WHITE);
-      fx.uWashAmount.value = struck * (foe.isBoss ? 0.08 : 0.2);
+      fx.uWashAmount.value = struck * (foe.isBoss ? 0.08 : 'uGone' in fx ? 0.07 : 0.28);
     } else if (warning) {
       fx.uWash.value.copy(PALE_GOLD);
       fx.uWashAmount.value = (0.05 + 0.11 * pulse) * ('uGone' in fx ? 0.45 : 1);

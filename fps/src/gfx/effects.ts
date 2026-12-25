@@ -272,7 +272,7 @@ export class Effects {
       this.chips.fling({ ...e, y: e.y + 0.1 }, 16, { x: 0, y: 1.2, z: 0 }, 5.5, 0.5, rubble);
     });
     events.on('weakened', (e) => {
-      this.play(this.balls, e, new THREE.Color(0.8, 2, 1.3), 0.3, e.boss ? 6 : 2.2, 0.5);
+      this.play(this.balls, e, new THREE.Color(0.8, 2, 1.3).multiplyScalar(e.boss ? 1 : 0.3), 0.3, e.boss ? 6 : 2.2, 0.5);
       p.burst(e, e.boss ? 50 : 18, new THREE.Color(1, 2.4, 1.6), { speed: 4, size: 0.14, life: 0.9, fall: -1.5 });
     });
     events.on('captured', (e) => {
