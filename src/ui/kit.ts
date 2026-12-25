@@ -241,11 +241,11 @@ export function spiritTile(
   y: number,
   size: number,
   spirit: { familyId: string; element: WeaponElement; boss?: boolean } | null,
-  options: { selected?: boolean; onClick?: () => void; slotElement?: WeaponElement | null } = {},
+  options: { selected?: boolean; onClick?: () => void } = {},
 ): void {
-  const { selected = false, onClick, slotElement = null } = options;
+  const { selected = false, onClick } = options;
   const g = scene.add.graphics();
-  const colour = spirit ? ELEMENT_COLOR[spirit.element] : slotElement ? ELEMENT_COLOR[slotElement] : INK.line;
+  const colour = spirit ? ELEMENT_COLOR[spirit.element] : INK.line;
   const draw = (hot: boolean): void => {
     g.clear();
     drawPanel(g, x, y, size, size, { fill: INK.deep, alpha: 0.85, line: selected ? INK.spirit : colour, lineAlpha: selected || hot ? 1 : 0.55, lineWidth: selected ? 2 : 1, cut: 7 });
@@ -257,7 +257,7 @@ export function spiritTile(
     const key = creatureKey(scene, spirit.familyId, spirit.boss);
     if (key) fitImage(scene, key, x + size / 2, y + size / 2, size - 8, size - 8);
     else gem(scene, x + size / 2, y + size / 2, size * 0.22, colour);
-  } else if (slotElement) gem(scene, x + size / 2, y + size / 2, size * 0.12, colour, 0.6);
+  }
   if (onClick) hotspot(scene, x, y, size, size, () => {
     playUiSound('click');
     onClick();

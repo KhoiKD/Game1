@@ -53,7 +53,7 @@ const CONTROLS = [
   ['CLICK', 'fire'],
   ['R', 'reload'],
   ['Q', 'E', 'swap'],
-  ['F', 'capture'],
+  ['F', 'hold to capture'],
   ['P', 'pause and all controls'],
 ] as const;
 
@@ -308,7 +308,7 @@ export class Hud {
     // Each notch is where the next phase starts.
     for (const mark of boss.marks) g.fillStyle(INK.deep, 1).fillRect(x + BOSS_WIDTH * mark - 1.5, y - 1, 3, 11);
     setText(this.bossName, boss.name.toUpperCase());
-    setText(this.bossNote, boss.weakened ? 'Weakened: press F beside it to capture' : boss.statuses.join('  '));
+    setText(this.bossNote, boss.weakened ? 'Weakened: dodge its last volley and hold F beside it' : boss.statuses.join('  '));
   }
 
   // ---- announcements ---------------------------------------------------------------------

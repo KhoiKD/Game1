@@ -36,11 +36,18 @@ export interface RunState {
   readonly spirits: SpiritCollection;
   /** The spirits as last banked. Death restores them. */
   readonly securedSpirits: SpiritCollection;
+  /** Captures per creature family in this run; repeats teach a spirit less. */
+  readonly captured: Readonly<Record<string, number>>;
+  /** The capture counts as last banked. Death restores them. */
+  readonly securedCaptured: Readonly<Record<string, number>>;
   /** Experience earned in total. */
   readonly xp: number;
   /** Experience as last banked. Death restores it. */
   readonly securedXp: number;
 }
+
+/** Shared, because an unchanged run is recognised by identity. */
+const NO_CAPTURES: Readonly<Record<string, number>> = {};
 
 export function createRunState(
   inventory: Inventory = createInventory(),
@@ -58,6 +65,8 @@ export function createRunState(
     securedInventory: inventory,
     spirits,
     securedSpirits: spirits,
+    captured: NO_CAPTURES,
+    securedCaptured: NO_CAPTURES,
     xp,
     securedXp: xp,
   };
@@ -93,6 +102,11 @@ export function setSpirits(state: RunState, spirits: SpiritCollection): RunState
   return { ...state, spirits };
 }
 
+/** Counts a capture of a family in this run. Unsecured until banked. */
+export function countCapture(state: RunState, familyId: string): RunState {
+  return { ...state, captured: { ...state.captured, [familyId]: (state.captured[familyId] ?? 0) + 1 } };
+}
+
 /** Adds experience. Unsecured until banked. */
 export function addXp(state: RunState, amount: number): RunState {
   if (amount <= 0) return state;
@@ -105,6 +119,7 @@ function hasUnsecured(state: RunState): boolean {
     state.unsecuredDefeated.length > 0 ||
     state.inventory !== state.securedInventory ||
     state.spirits !== state.securedSpirits ||
+    state.captured !== state.securedCaptured ||
     state.xp !== state.securedXp
   );
 }
@@ -120,6 +135,7 @@ export function secureAll(state: RunState): RunState {
     unsecuredDefeated: [],
     securedInventory: state.inventory,
     securedSpirits: state.spirits,
+    securedCaptured: state.captured,
     securedXp: state.xp,
   };
 }
@@ -145,6 +161,7 @@ export function die(state: RunState): RunState {
     unsecuredDefeated: [],
     inventory: state.securedInventory,
     spirits: state.securedSpirits,
+    captured: state.securedCaptured,
     xp: state.securedXp,
   };
 }

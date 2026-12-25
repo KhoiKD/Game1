@@ -18,7 +18,7 @@ const CONTROLS: ReadonlyArray<readonly [keys: readonly string[], meaning: string
   [['CLICK'], 'Fire toward the reticle'],
   [['R'], 'Reload'],
   [['Q', 'E'], 'Swap weapon'],
-  [['F'], 'Capture a weakened creature'],
+  [['F'], 'Hold to capture, avoid hits'],
   [['SHIFT'], 'Class ability'],
   [['RMB'], 'Spirit ability (right click)'],
   [['I'], 'Inventory'],

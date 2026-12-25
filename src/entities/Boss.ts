@@ -23,6 +23,8 @@ export class Boss extends Enemy {
   private attackingAt: number | null = null;
   private attackCount = 0;
   private hopping = false;
+  /** When its final volley fires; null once it has, or before it is weakened. */
+  private lastStandAt: number | null = null;
 
   constructor(scene: Phaser.Scene, def: EnemyDef, private readonly stats: BossStats) {
     super(scene, def, enemyTexture('boss', stats.element, scene, stats.family), stats);
@@ -57,6 +59,21 @@ export class Boss extends Enemy {
   override takeDamage(amount: number, time: number): boolean {
     this.wake(time);
     return super.takeDamage(amount, time);
+  }
+
+  /** At zero health it gathers one final volley, so capturing it takes a dodge. */
+  override weaken(time: number, until: number): void {
+    super.weaken(time, until);
+    this.attackingAt = null;
+    this.lastStandAt = time + this.stats.telegraphMs;
+    this.showWarning(true);
+  }
+
+  protected override weakenedAct(ctx: EnemyContext): void {
+    if (this.lastStandAt === null || ctx.time < this.lastStandAt) return;
+    this.lastStandAt = null;
+    this.showWarning(false);
+    this.volley(ctx, this.stats.phases[this.stats.phases.length - 1]!);
   }
 
   override idle(): void {
@@ -106,6 +123,14 @@ export class Boss extends Enemy {
   }
 
   private attack(ctx: EnemyContext, phase: BossPhaseStats): void {
+    this.volley(ctx, phase);
+    this.attackCount += 1;
+    const canHop = phase.hop && !this.mods.rooted && this.arcadeBody.blocked.down;
+    if (canHop && this.attackCount % 2 === 0) this.hop(ctx);
+  }
+
+  /** Fires one volley of a phase's pattern. */
+  private volley(ctx: EnemyContext, phase: BossPhaseStats): void {
     const from = { x: this.x, y: this.y - this.displayHeight / 4 };
     const speed = this.stats.bulletSpeed;
     // Blinded: the whole attack is aimed off by a random amount.
@@ -139,10 +164,6 @@ export class Boss extends Enemy {
         break;
       }
     }
-
-    this.attackCount += 1;
-    const canHop = phase.hop && !this.mods.rooted && this.arcadeBody.blocked.down;
-    if (canHop && this.attackCount % 2 === 0) this.hop(ctx);
   }
 
   /** Hop toward the player, but turn back before leaving the leash around the arena. */

@@ -37,6 +37,9 @@ export interface GameEvents extends Record<string, unknown> {
   shot: At & { archetype: string; element: WeaponElement };
   enemyHit: At & { element: WeaponElement; crit: boolean; effect: 'strong' | 'resisted' | 'neutral' };
   weakened: At & { boss: boolean };
+  /** The player starts holding a creature, or is hit while doing so. */
+  bindStart: At;
+  bindBroken: At;
   captured: At & { element: WeaponElement; boss: boolean };
   defeated: At & { element: WeaponElement | null; boss: boolean };
   explosion: At & { radius: number; element: WeaponElement };

@@ -7,6 +7,7 @@ import type { Element } from './combat';
  *
  *   stat = roleBase[stat] x rarityMult x stageMult x elementTilt[element][stat]
  *
+ * A spirit's level and a boss origin then scale the result (see spirits.ts).
  * Role sets the shape, rarity and evolution stage set the size, and element
  * tilts the shape without changing the total. All numbers live in balance.json.
  */
@@ -25,36 +26,57 @@ export interface Balance {
   /** Multiplier for stage 1, 2, and 3. */
   stageMult: [number, number, number];
   elementTilt: Record<Element, SpiritStatBlock>;
-  boss: { perkMult: number; perStageLevel: number };
+  /** Added to a spirit's stats per level above 1, as a fraction. */
+  perLevel: number;
+  boss: { perkMult: number; maxEquipped: number };
   growth: {
     base: number;
     rarity: Record<Rarity, number>;
     stage: [number, number, number];
+    /** Share of the growth given by the first, second, and later captures of one family in a run. */
+    repeat: number[];
     /** Growth points per spirit level. */
     perLevel: number;
     /** Growth each equipped spirit gains per kill. */
     killXp: number;
     maxLevel: number;
   };
-  capture: { windowMs: Record<Rarity, number>; bossWindowMs: number; range: number; bossRange: number };
-  slots: { universal: number; attunementThresholds: number[] };
+  capture: {
+    /** How long a creature stays weakened. */
+    windowMs: Record<Rarity, number>;
+    /** How long the capture button must be held. */
+    bindMs: Record<Rarity, number>;
+    bossWindowMs: number;
+    bossBindMs: number;
+    range: number;
+    bossRange: number;
+  };
+  slots: {
+    universal: number;
+    /** Most extra slots; each element that reaches the first threshold opens one. */
+    bond: number;
+    attunementThresholds: number[];
+    /** Share of its stats that every spirit except the lead contributes. */
+    supportShare: number;
+  };
+  /** Each perk is `max * stat / (stat + halfAt)`: it climbs quickly at first and never reaches its maximum. */
   perks: {
-    damagePerPower: number;
-    hpPerVitality: number;
-    speedPerAgility: number;
-    reloadPerAgility: number;
-    maxReloadReduction: number;
-    critPerFocus: number;
-    cooldownPerFocus: number;
-    maxCooldownReduction: number;
-    affinityDamage: number;
+    halfAt: number;
+    maxDamage: number;
+    maxHp: number;
+    maxSpeed: number;
+    maxReload: number;
+    maxCrit: number;
+    maxCooldown: number;
+    /** Extra damage with weapons of an equipped spirit's element, by that element's attunement rank (0 to 3). */
+    affinityDamage: number[];
   };
   abilities: {
     cooldownMs: number;
     byRole: Record<string, AbilityEffect>;
     burst: { radius: number; damagePerPower: number };
     bolt: { damagePerPower: number; speed: number; range: number; pierce: number };
-    shield: { baseMs: number; msPerVitality: number };
+    shield: { baseMs: number; msPerVitality: number; maxMs: number };
     heal: { baseHp: number; hpPerVitality: number };
     field: { radius: number; damage: number };
   };

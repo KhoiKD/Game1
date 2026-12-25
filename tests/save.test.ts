@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getFamily, balance } from '../src/data/creatureData';
+import { balance, findFamily, getFamily } from '../src/data/creatureData';
 import { addItem, createInventory } from '../src/systems/inventory';
 import type { WeaponInstance } from '../src/systems/loot';
 import {
@@ -26,7 +26,7 @@ import {
   writeSave,
   type Profile,
 } from '../src/systems/save';
-import { captureSpirit, emptyCollection } from '../src/systems/spirits';
+import { captureSpirit, emptyCollection, sanitizeCollection } from '../src/systems/spirits';
 
 const weapon = (uid: string): WeaponInstance => ({ uid, baseId: 'pocket-sting', rarity: 'common', damageRoll: 1, perks: [] });
 const twig = getFamily('verdant-stickinsect');
@@ -35,10 +35,10 @@ const profile: Profile = {
   classId: 'vanguard',
   xp: 120,
   inventory: createInventory([weapon('a')]),
-  spirits: captureSpirit(emptyCollection(), twig, 1, 1, balance).collection,
+  spirits: captureSpirit(emptyCollection(), twig, { stage: 1 }, balance).collection,
   cleared: { level1: 1 },
 };
-const savedRun = { stageId: 'level1', tier: 2, checkpointId: 'cp-2', checkpointOrder: 2, secured: ['p1'], defeated: ['enemy-01'] };
+const savedRun = { stageId: 'level1', tier: 2, checkpointId: 'cp-2', checkpointOrder: 2, secured: ['p1'], defeated: ['enemy-01'], captured: { 'verdant-oak': 2 } };
 const json = (value: unknown) => JSON.stringify(value);
 
 describe('profile and run', () => {
@@ -70,7 +70,7 @@ describe('profile and run', () => {
     let run = activateCheckpoint(addXp(runStateFrom(profile, null), 30), 'cp-1', 1);
     run = addXp(run, 500);
     run = setInventory(run, addItem(run.inventory, weapon('unbanked'))!);
-    run = setSpirits(run, captureSpirit(run.spirits, getFamily('volt-flytrap'), 1, 1, balance).collection);
+    run = setSpirits(run, captureSpirit(run.spirits, getFamily('volt-flytrap'), { stage: 1 }, balance).collection);
     const banked = profileFromRun(profile, run);
     expect(banked.xp).toBe(150);
     expect(banked.inventory.items.map((i) => i.uid)).toEqual(['a']);
@@ -84,7 +84,7 @@ describe('profile and run', () => {
     run = activateCheckpoint(run, 'cp-1', 1);
     run = defeatEnemy(collectPickup(run, 'p2'), 'enemy-02');
     expect(savedRunFrom('level1', 2, run)).toEqual({
-      stageId: 'level1', tier: 2, checkpointId: 'cp-1', checkpointOrder: 1, secured: ['p1'], defeated: ['enemy-01'],
+      stageId: 'level1', tier: 2, checkpointId: 'cp-1', checkpointOrder: 1, secured: ['p1'], defeated: ['enemy-01'], captured: {},
     });
   });
 
@@ -135,7 +135,9 @@ describe('save round trip', () => {
     expect(parseSave(withProfile({ inventory: { items: [weapon('a')], equipped: ['a', null] } }))).toBeNull();
     expect(parseSave(withProfile({ inventory: { items: [weapon('a'), weapon('a')], equipped: [null, null, null] } }))).toBeNull();
     expect(parseSave(withProfile({ spirits: { spirits: [], equipped: { u0: 'ghost' }, captures: {} } }))).toBeNull();
-    expect(parseSave(withProfile({ spirits: { spirits: [{ familyId: 'x', capturedStage: 4, growth: 0, perkMult: 1 }], equipped: {}, captures: {} } }))).toBeNull();
+    expect(parseSave(withProfile({ spirits: { spirits: [{ familyId: 'x', capturedStage: 4, growth: 0, boss: false }], equipped: {}, captures: {} } }))).toBeNull();
+    expect(parseSave(withProfile({ spirits: { spirits: [{ familyId: 'x', capturedStage: 1, growth: 0 }], equipped: {}, captures: {} } }))).toBeNull();
+    expect(parseSave(withRun({ captured: { x: 1.5 } }))).toBeNull();
     expect(parseSave(withRun({ tier: 0 }))).toBeNull();
     expect(parseSave(withRun({ defeated: [3] }))).toBeNull();
     expect(parseSave(json({ ...save, run: undefined }))).toBeNull();
@@ -151,7 +153,7 @@ describe('migration from older saves', () => {
     const save = parseSave(json({ version: 1, ...base }), starter)!;
     expect(save.version).toBe(SAVE_VERSION);
     expect(save.profile).toEqual({ classId: null, xp: 0, inventory: starter, spirits: emptyCollection(), cleared: {} });
-    expect(save.run).toEqual({ stageId: 'level1', tier: 1, checkpointId: 'cp-1', checkpointOrder: 1, secured: ['p1'], defeated: [] });
+    expect(save.run).toEqual({ stageId: 'level1', tier: 1, checkpointId: 'cp-1', checkpointOrder: 1, secured: ['p1'], defeated: [], captured: {} });
   });
 
   it('keeps defeated enemies from version 2', () => {
@@ -169,9 +171,36 @@ describe('migration from older saves', () => {
   it('keeps inventory and spirits from version 4', () => {
     const save = parseSave(json({ version: 4, ...base, defeated: ['boss-01'], inventory, spirits }), starter)!;
     expect(save.profile.inventory).toEqual(inventory);
-    expect(save.profile.spirits).toEqual(spirits);
+    expect(save.profile.spirits).toEqual({ ...spirits, spirits: [{ familyId: twig.id, capturedStage: 1, growth: 4, boss: false }] });
     expect(save.profile.classId).toBeNull();
     expect(save.run!.defeated).toEqual(['boss-01']);
+  });
+
+  it('keeps a version 5 profile and run, turning perk multipliers into boss spirits', () => {
+    const old = {
+      version: 5,
+      profile: {
+        classId: 'warden', xp: 90, inventory, cleared: { level1: 1 },
+        spirits: {
+          spirits: [
+            { familyId: twig.id, capturedStage: 1, growth: 4, perkMult: 1 },
+            { familyId: 'ember-komodo', capturedStage: 3, growth: 40, perkMult: 1.65 },
+          ],
+          equipped: { u0: twig.id, Ember0: 'ember-komodo' },
+          captures: { Verdant: 1, Ember: 5 },
+        },
+      },
+      run: { stageId: 'level2', tier: 1, checkpointId: 'cp-1', checkpointOrder: 1, secured: ['p1'], defeated: ['enemy-01'] },
+    };
+    const save = parseSave(json(old))!;
+    expect(save.version).toBe(SAVE_VERSION);
+    expect(save.profile).toMatchObject({ classId: 'warden', xp: 90, cleared: { level1: 1 } });
+    expect(save.profile.spirits.spirits.map((s) => s.boss)).toEqual([false, true]);
+    expect(save.run).toEqual({ ...old.run, captured: {} });
+    // On load, the old Ember slot becomes a bond slot.
+    expect(sanitizeCollection(save.profile.spirits, findFamily, balance).equipped).toEqual({ u0: twig.id, b0: 'ember-komodo' });
+    expect(parseSave(json({ ...old, run: null }))!.run).toBeNull();
+    expect(parseSave(json({ ...old, profile: null }))).toBeNull();
   });
 
   it('rejects older saves that are missing what their version requires', () => {

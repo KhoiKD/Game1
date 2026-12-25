@@ -1,4 +1,4 @@
-import { findFamily } from '../data/creatureData';
+import { balance, findFamily } from '../data/creatureData';
 import { sanitizeInventory, starterInventory } from '../data/lootData';
 import { findClass, progression } from '../data/progressionData';
 import {
@@ -32,7 +32,7 @@ function load(): Session {
     ...save.profile,
     classId: findClass(save.profile.classId) ? save.profile.classId : null,
     inventory: sanitizeInventory(save.profile.inventory),
-    spirits: sanitizeCollection(save.profile.spirits, findFamily),
+    spirits: sanitizeCollection(save.profile.spirits, findFamily, balance),
   };
   const run = save.run;
   const runIsPlayable =

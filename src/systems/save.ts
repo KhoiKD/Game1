@@ -4,7 +4,7 @@ import type { RunState } from './runState';
 import { emptyCollection, type Spirit, type SpiritCollection } from './spirits';
 
 export const SAVE_KEY = 'tamerunner.save';
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 
 /** What the player keeps between stages. */
 export interface Profile {
@@ -25,6 +25,8 @@ export interface SavedRun {
   checkpointOrder: number;
   secured: string[];
   defeated: string[];
+  /** Captures per creature family in this run. */
+  captured: Record<string, number>;
 }
 
 export interface SaveData {
@@ -59,6 +61,7 @@ export function savedRunFrom(stageId: string, tier: number, run: RunState): Save
     checkpointOrder: run.checkpointOrder,
     secured: [...run.secured],
     defeated: [...run.securedDefeated],
+    captured: { ...run.securedCaptured },
   };
 }
 
@@ -68,6 +71,7 @@ export function buildSave(profile: Profile, run: SavedRun | null): SaveData {
 
 /** Starts or resumes a run from the profile. With a saved run, the player resumes at its checkpoint. */
 export function runStateFrom(profile: Profile, saved: SavedRun | null): RunState {
+  const captured = saved?.captured ?? {};
   return {
     checkpointId: saved?.checkpointId ?? null,
     checkpointOrder: saved?.checkpointOrder ?? -1,
@@ -79,6 +83,8 @@ export function runStateFrom(profile: Profile, saved: SavedRun | null): RunState
     securedInventory: profile.inventory,
     spirits: profile.spirits,
     securedSpirits: profile.spirits,
+    captured,
+    securedCaptured: captured,
     xp: profile.xp,
     securedXp: profile.xp,
   };
@@ -110,7 +116,7 @@ function copyProfile(profile: Profile): Profile {
 }
 
 function copyRun(run: SavedRun): SavedRun {
-  return { ...run, secured: [...run.secured], defeated: [...run.defeated] };
+  return { ...run, secured: [...run.secured], defeated: [...run.defeated], captured: { ...run.captured } };
 }
 
 /**
@@ -121,8 +127,17 @@ function copyRun(run: SavedRun): SavedRun {
 export function migrateSave(data: unknown, starter: Inventory = createInventory()): SaveData | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
-  if (d.version === 5) {
+  if (d.version === 6) {
     return isProfile(d.profile) && (d.run === null || isSavedRun(d.run)) ? buildSave(d.profile, d.run) : null;
+  }
+  if (d.version === 5) {
+    // Version 5 kept a perk multiplier on each spirit and did not count captures per run.
+    // Equipped spirits keep their old slot names; sanitizeCollection refits them on load.
+    const profile = d.profile as Record<string, unknown> | null;
+    const spirits = upgradeSpirits(profile?.spirits);
+    const run = d.run === null || typeof d.run !== 'object' ? d.run : { ...d.run, captured: {} };
+    if (!spirits) return null;
+    return migrateSave({ version: 6, profile: { ...profile, spirits }, run });
   }
 
   // Versions 1 to 4 stored one flat record for a single level.
@@ -143,10 +158,14 @@ export function migrateSave(data: unknown, starter: Inventory = createInventory(
       inventory = d.inventory;
       break;
     case 4:
-      if (!isStringArray(d.defeated) || !isInventory(d.inventory) || !isSpiritCollection(d.spirits)) return null;
+      if (!isStringArray(d.defeated) || !isInventory(d.inventory)) return null;
       defeated = d.defeated;
       inventory = d.inventory;
-      spirits = d.spirits;
+      {
+        const upgraded = upgradeSpirits(d.spirits);
+        if (!upgraded) return null;
+        spirits = upgraded;
+      }
       break;
     default:
       return null;
@@ -154,8 +173,22 @@ export function migrateSave(data: unknown, starter: Inventory = createInventory(
   // Older saves had no class, experience, or tiers: the player picks a class and resumes on tier 1.
   return buildSave(
     { classId: null, xp: 0, inventory, spirits, cleared: {} },
-    { stageId: d.levelId, tier: 1, checkpointId: d.checkpointId, checkpointOrder: d.checkpointOrder, secured: d.secured, defeated },
+    { stageId: d.levelId, tier: 1, checkpointId: d.checkpointId, checkpointOrder: d.checkpointOrder, secured: d.secured, defeated, captured: {} },
   );
+}
+
+/** Spirits as saved before version 6: `perkMult` above 1 marked a boss spirit. */
+function upgradeSpirits(value: unknown): SpiritCollection | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const old = value as { spirits?: unknown };
+  if (!Array.isArray(old.spirits)) return null;
+  const spirits = old.spirits.map((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null) return entry;
+    const { perkMult, ...rest } = entry as Record<string, unknown>;
+    return typeof perkMult === 'number' && Number.isFinite(perkMult) && perkMult > 0 ? { ...rest, boss: perkMult > 1 } : null;
+  });
+  const upgraded = { ...value, spirits };
+  return isSpiritCollection(upgraded) ? upgraded : null;
 }
 
 interface LegacyFields {
@@ -171,6 +204,11 @@ function isStringArray(value: unknown): value is string[] {
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isCounts(value: unknown): value is Record<string, number> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return Object.values(value).every((count) => isCount(count) && Number.isInteger(count));
 }
 
 function hasLegacyFields(d: Record<string, unknown>): d is Record<string, unknown> & LegacyFields {
@@ -195,7 +233,8 @@ function isSavedRun(value: unknown): value is SavedRun {
     typeof v.checkpointOrder === 'number' &&
     Number.isFinite(v.checkpointOrder) &&
     isStringArray(v.secured) &&
-    isStringArray(v.defeated)
+    isStringArray(v.defeated) &&
+    isCounts(v.captured)
   );
 }
 
@@ -239,9 +278,7 @@ function isSpirit(value: unknown): value is Spirit {
     typeof v.familyId === 'string' &&
     (v.capturedStage === 1 || v.capturedStage === 2 || v.capturedStage === 3) &&
     isCount(v.growth) &&
-    typeof v.perkMult === 'number' &&
-    Number.isFinite(v.perkMult) &&
-    v.perkMult > 0
+    typeof v.boss === 'boolean'
   );
 }
 
@@ -255,8 +292,7 @@ function isSpiritCollection(value: unknown): value is SpiritCollection {
   const equipped = Object.values(v.equipped as Record<string, unknown>);
   if (!equipped.every((id) => typeof id === 'string' && ids.has(id))) return false;
   if (new Set(equipped).size !== equipped.length) return false;
-  if (typeof v.captures !== 'object' || v.captures === null || Array.isArray(v.captures)) return false;
-  return Object.values(v.captures as Record<string, unknown>).every((count) => isCount(count) && Number.isInteger(count));
+  return isCounts(v.captures);
 }
 
 export function parseSave(raw: string | null, starter?: Inventory): SaveData | null {

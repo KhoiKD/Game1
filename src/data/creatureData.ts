@@ -52,10 +52,11 @@ export function validateBalance(input: unknown): Balance {
 
   let previous = 0;
   for (const rarity of RARITIES) {
-    for (const table of [b.rarityMult, b.growth.rarity, b.capture.windowMs]) {
+    for (const table of [b.rarityMult, b.growth.rarity, b.capture.windowMs, b.capture.bindMs]) {
       if (!positive(table[rarity])) throw new Error(`balance.json: missing value for rarity "${rarity}"`);
     }
     if (b.rarityMult[rarity] < previous) throw new Error('balance.json: rarityMult must not decrease with rarity');
+    if (b.capture.bindMs[rarity] >= b.capture.windowMs[rarity]) throw new Error(`balance.json: a ${rarity} creature must stay weakened longer than it takes to bind`);
     previous = b.rarityMult[rarity];
   }
   for (const list of [b.stageMult, b.growth.stage]) {
@@ -63,15 +64,37 @@ export function validateBalance(input: unknown): Balance {
       throw new Error('balance.json: stage multipliers need three ascending values');
     }
   }
-  if (!positive(b.growth.base) || !positive(b.growth.perLevel) || !positive(b.growth.maxLevel) || b.growth.killXp < 0) {
+  if (!positive(b.growth.base) || !positive(b.growth.perLevel) || !positive(b.growth.maxLevel) || b.growth.killXp < 0 || !(b.perLevel >= 0)) {
     throw new Error('balance.json: bad growth settings');
+  }
+  if (!Array.isArray(b.growth.repeat) || b.growth.repeat.length === 0 || !b.growth.repeat.every(positive) || b.growth.repeat.some((r, i) => i > 0 && r > b.growth.repeat[i - 1]!)) {
+    throw new Error('balance.json: growth.repeat needs values that do not increase');
   }
   const thresholds = b.slots.attunementThresholds;
   if (!Number.isInteger(b.slots.universal) || b.slots.universal < 1 || !Array.isArray(thresholds) || !thresholds.every(positive)) {
     throw new Error('balance.json: bad slots settings');
   }
   if (thresholds.some((t, i) => i > 0 && t <= thresholds[i - 1]!)) throw new Error('balance.json: attunementThresholds must ascend');
-  if (!positive(b.boss.perkMult) || b.boss.perkMult < 1 || b.boss.perStageLevel < 0) throw new Error('balance.json: bad boss settings');
+  if (!Number.isInteger(b.slots.bond) || b.slots.bond < 0 || !(b.slots.supportShare > 0 && b.slots.supportShare <= 1)) {
+    throw new Error('balance.json: bad slots settings');
+  }
+  if (!positive(b.boss.perkMult) || b.boss.perkMult < 1 || !Number.isInteger(b.boss.maxEquipped) || b.boss.maxEquipped < 1) {
+    throw new Error('balance.json: bad boss settings');
+  }
+  if (!positive(b.capture.bossBindMs) || !positive(b.capture.bossWindowMs) || b.capture.bossBindMs >= b.capture.bossWindowMs) {
+    throw new Error('balance.json: a boss must stay weakened longer than it takes to bind');
+  }
+  const p = b.perks;
+  if (![p.halfAt, p.maxDamage, p.maxHp, p.maxSpeed, p.maxReload, p.maxCrit, p.maxCooldown].every(positive) || p.maxReload >= 1 || p.maxCooldown >= 1) {
+    throw new Error('balance.json: bad perks settings');
+  }
+  if (!Array.isArray(p.affinityDamage) || p.affinityDamage.length !== thresholds.length + 1) {
+    throw new Error('balance.json: affinityDamage needs one value per attunement rank, starting at rank 0');
+  }
+  // A shield that outlasts its cooldown would make the player invincible.
+  if (!positive(b.abilities.shield.maxMs) || b.abilities.shield.maxMs >= b.abilities.cooldownMs * (1 - p.maxCooldown) * 0.75) {
+    throw new Error('balance.json: shield maxMs is too close to the shortest ability cooldown');
+  }
   return b;
 }
 

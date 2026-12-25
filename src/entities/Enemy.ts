@@ -197,6 +197,7 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
       // Staggered: no attacks, no movement, and a pulse so it reads as capturable.
       this.setVelocityX(0);
       this.setAlpha(0.55 + 0.3 * Math.sin(ctx.time / 80));
+      this.weakenedAct(ctx);
       this.refreshBadge(ctx.time);
       return;
     }
@@ -223,6 +224,9 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
   }
 
   protected abstract act(ctx: EnemyContext): void;
+
+  /** What it still does while weakened. Ordinary creatures do nothing; a boss has its last stand. */
+  protected weakenedAct(_ctx: EnemyContext): void {}
 
   /** Keeps the badge above the enemy and redraws it only when its contents change. */
   private refreshBadge(time: number): void {

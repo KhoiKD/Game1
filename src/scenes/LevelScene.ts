@@ -40,6 +40,7 @@ import type { WeaponInstance } from '../systems/loot';
 import {
   activateCheckpoint,
   collectPickup,
+  countCapture,
   addXp,
   defeatEnemy,
   die,
@@ -54,7 +55,7 @@ import {
   unsecuredWeaponCount,
   type RunState,
 } from '../systems/runState';
-import { levelProgress, powerScore, stageLevel, tierRule, withClassAndLevel, type ClassDef } from '../systems/progression';
+import { levelProgress, powerScore, tierRule, withClassAndLevel, type ClassDef } from '../systems/progression';
 import { markCleared, profileFromRun, runStateFrom, savedRunFrom } from '../systems/save';
 import { getSession, resetSession, saveSession, setProfile, setRun } from '../state/session';
 import {
@@ -73,16 +74,18 @@ import {
   activeAbility,
   addKillXp,
   applyBonuses,
-  bossPerkMult,
+  attunementRank,
   captureSpirit,
   equippedSpirits,
   levelOf,
   playerBonuses,
+  shieldMs,
   spiritName,
   type ActiveAbility,
   type PlayerBonuses,
   type SpiritCollection,
 } from '../systems/spirits';
+import { NO_BIND, breakBind, captureTiming, stepBind, type BindState } from '../systems/binding';
 import { activeStatuses, addBuildup, tickStatus } from '../systems/status';
 import { ELEMENT_COLOR, STATUS_COLOR, css } from '../ui/elementColors';
 import { Hud, type HudState } from '../ui/hud';
@@ -104,6 +107,9 @@ import { FrameProbe, SLOW_FRAME_MS } from '../util/frameProbe';
 
 const FRAME_PROBE_WARMUP_MS = 2000;
 const FRAME_PROBE_SAMPLE_MS = 2000;
+
+/** Longest slice of a bind one frame can add. */
+const MAX_BIND_STEP_MS = 100;
 
 /** How far each weapon jumps back in the hand when fired. Purely visual. */
 const RECOIL_PIXELS: Record<string, number> = { 'spread-gun': 7, launcher: 8, 'charge-cannon': 9, beam: 1, 'melee-burst': -9 };
@@ -169,6 +175,9 @@ export class LevelScene extends Phaser.Scene {
   /** Clicks queued by pointer events, so a tap shorter than one frame still counts. */
   private pendingFire = false;
   private pendingAbility = false;
+  /** Held to bind a weakened creature. */
+  private bindKey!: Phaser.Input.Keyboard.Key;
+  private bind: BindState = NO_BIND;
   private captureGfx!: Phaser.GameObjects.Graphics;
   private capturePrompt!: Phaser.GameObjects.Text;
   private weaponIndex = 0;
@@ -332,7 +341,15 @@ export class LevelScene extends Phaser.Scene {
       if (pointer.button === 2) this.pendingAbility = true;
       else if (pointer.button === 0) this.pendingFire = true;
     });
-    onPress('F', () => this.tryCapture());
+    this.bindKey = keyboard.addKey('F');
+    this.bind = NO_BIND;
+    // A key released while a menu was open would otherwise still count as held.
+    const releaseBind = (): void => {
+      this.bindKey.reset();
+      this.bind = NO_BIND;
+    };
+    this.events.on('resume', releaseBind);
+    this.events.once('shutdown', () => this.events.off('resume', releaseBind));
     keyboard.addCapture('TAB');
     onPress('TAB', () => this.openInventory());
 
@@ -373,6 +390,7 @@ export class LevelScene extends Phaser.Scene {
     this.pendingAbility = false;
 
     this.tickEnemies(time);
+    this.tickBind(delta);
     this.checkCheckpoints();
     this.checkPickups();
     this.checkLoot();
@@ -662,30 +680,51 @@ export class LevelScene extends Phaser.Scene {
   private weaken(enemy: Enemy): void {
     const time = this.time.now;
     const isBoss = enemy === this.boss;
-    const rarity = enemy.creature ? getFamily(enemy.creature.family).rarity : 'common';
-    const windowMs = isBoss ? balance.capture.bossWindowMs : balance.capture.windowMs[rarity];
-    enemy.weaken(time, time + windowMs);
+    // Cleared first, so all that is left to dodge is the boss's last stand.
     if (isBoss) this.killAll(this.enemyBullets);
+    enemy.weaken(time, time + this.timingFor(enemy).windowMs);
     this.floatText(enemy.x, enemy.y - enemy.displayHeight / 2 - 24, 'WEAKENED', '#ffffff', 14);
     gameEvents.emit('weakened', { x: enemy.x, y: enemy.y, boss: isBoss });
   }
 
-  /** F: capture the nearest weakened creature in range. */
-  private tryCapture(): void {
+  private timingFor(enemy: Enemy): { bindMs: number; windowMs: number } {
+    const rarity = enemy.creature ? getFamily(enemy.creature.family).rarity : 'common';
+    return captureTiming(rarity, enemy === this.boss, balance);
+  }
+
+  /** Holding F beside a weakened creature binds it; when the bind completes, its spirit is captured. */
+  private tickBind(delta: number): void {
     const target = this.captureTarget();
-    if (!target || !target.inRange) return;
-    const enemy = target.enemy;
+    const enemy = target?.inRange ? target.enemy : null;
+    const started = this.bind.targetId === null;
+    const step = stepBind(this.bind, {
+      held: this.bindKey.isDown,
+      targetId: enemy?.enemyId ?? null,
+      needMs: enemy ? this.timingFor(enemy).bindMs : Infinity,
+      // A long stall must not finish a bind on its own.
+      deltaMs: Math.min(delta, MAX_BIND_STEP_MS),
+    });
+    this.bind = step.state;
+    if (enemy && started && this.bind.targetId !== null) gameEvents.emit('bindStart', { x: enemy.x, y: enemy.y });
+    if (step.done && enemy) this.capture(enemy);
+  }
+
+  private capture(enemy: Enemy): void {
     const ref = enemy.creature;
     if (!ref) return;
     const family = getFamily(ref.family);
-    const perkMult = enemy === this.boss ? bossPerkMult(stageLevel(this.stageId, this.tier, progression), balance) : 1;
-    const result = captureSpirit(this.run.spirits, family, ref.stage, perkMult, balance);
+    const isBoss = enemy === this.boss;
+    const repeats = this.run.captured[family.id] ?? 0;
+    const result = captureSpirit(this.run.spirits, family, { stage: ref.stage, boss: isBoss, repeats }, balance);
+    this.run = countCapture(this.run, family.id);
     this.applySpirits(result.collection);
 
     const name = creatureName(ref);
     const parts = result.isNew ? [`Captured ${name}`] : [`Captured ${name}`, 'your spirit grew'];
     if (result.evolved) parts.push('it evolved');
-    for (const element of result.slotsUnlocked) parts.push(`new ${element} slot`);
+    for (const element of result.attuned) parts.push(`${element} attuned to rank ${attunementRank(result.collection, element, balance)}`);
+    if (result.slotUnlocked) parts.push('new spirit slot');
+    if (result.benched) parts.push('unequipped, since only one boss spirit can be active');
     this.toast(parts.join(', '), ELEMENT_COLOR[family.elements[0]!]);
     this.floatText(enemy.x, enemy.y - enemy.displayHeight / 2 - 24, 'CAPTURED', css(ELEMENT_COLOR[family.elements[0]!]), 16);
     gameEvents.emit('captured', { x: enemy.x, y: enemy.y, element: family.elements[0]!, boss: enemy === this.boss });
@@ -699,12 +738,18 @@ export class LevelScene extends Phaser.Scene {
     for (const child of this.enemies.getChildren()) {
       const enemy = child as Enemy;
       if (!enemy.active || !enemy.isWeakened) continue;
+      // Stay with the creature already being bound, even if another comes closer.
+      const bound = enemy.enemyId === this.bind.targetId;
       const distance = Math.hypot(enemy.x - this.player.x, enemy.y - this.player.y);
+      if (bound && distance <= this.captureRange(enemy)) return { enemy, inRange: true };
       if (!best || distance < best.distance) best = { enemy, distance };
     }
     if (!best) return null;
-    const range = best.enemy === this.boss ? balance.capture.bossRange : balance.capture.range;
-    return { enemy: best.enemy, inRange: best.distance <= range };
+    return { enemy: best.enemy, inRange: best.distance <= this.captureRange(best.enemy) };
+  }
+
+  private captureRange(enemy: Enemy): number {
+    return enemy === this.boss ? balance.capture.bossRange : balance.capture.range;
   }
 
   /** Health over wounded creatures, and the closing ring around weakened ones. */
@@ -726,6 +771,13 @@ export class LevelScene extends Phaser.Scene {
       g.lineStyle(3, INK.deep, 0.55).strokeCircle(enemy.x, enemy.y, radius);
       g.lineStyle(3, colour, 1).beginPath();
       g.arc(enemy.x, enemy.y, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, Math.min(0.999, left))).strokePath();
+      if (enemy.enemyId !== this.bind.targetId) continue;
+      // The bind fills from the outside in, with a tether to the player.
+      const done = Math.min(1, this.bind.heldMs / this.timingFor(enemy).bindMs);
+      g.lineStyle(2, INK.spirit, 0.35 + 0.5 * done).lineBetween(this.player.x, this.player.y - 8, enemy.x, enemy.y);
+      g.lineStyle(7, INK.deep, 0.6).strokeCircle(enemy.x, enemy.y, radius + 8);
+      g.lineStyle(5, 0xffffff, 1).beginPath();
+      g.arc(enemy.x, enemy.y, radius + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, Math.min(0.999, done))).strokePath();
     }
     const target = this.captureTarget();
     if (!target || !target.enemy.creature) {
@@ -733,9 +785,16 @@ export class LevelScene extends Phaser.Scene {
       return;
     }
     const { enemy, inRange } = target;
-    const words = inRange ? `[F] Capture ${creatureName(target.enemy.creature)}` : 'Get closer to capture';
-    if (this.capturePrompt.text !== words) this.capturePrompt.setText(words).setColor(inRange ? TEXT.spirit : TEXT.soft);
-    this.capturePrompt.setPosition(enemy.x, enemy.y - Math.max(enemy.displayWidth, enemy.displayHeight) / 2 - 22).setVisible(true);
+    const name = creatureName(target.enemy.creature);
+    const words = !inRange
+      ? 'Get closer to capture'
+      : this.bind.broken
+        ? 'Bind broken! Press F again'
+        : this.bind.targetId === enemy.enemyId
+          ? `Binding ${name}`
+          : `[F] Hold to capture ${name}`;
+    if (this.capturePrompt.text !== words) this.capturePrompt.setText(words).setColor(!inRange ? TEXT.soft : this.bind.broken ? TEXT.gold : TEXT.spirit);
+    this.capturePrompt.setPosition(enemy.x, enemy.y - Math.max(enemy.displayWidth, enemy.displayHeight) / 2 - 28).setVisible(true);
   }
 
   // ---- spirits -----------------------------------------------------------
@@ -848,7 +907,7 @@ export class LevelScene extends Phaser.Scene {
         break;
       }
       case 'shield': {
-        const durationMs = rules.shield.baseMs + ability.stats.vitality * rules.shield.msPerVitality;
+        const durationMs = shieldMs(ability.stats, balance);
         this.health = { ...this.health, invulnerableUntil: Math.max(this.health.invulnerableUntil, time + durationMs) };
         flash(this.player.x, this.player.y, 44);
         break;
@@ -982,6 +1041,9 @@ export class LevelScene extends Phaser.Scene {
     const result = applyDamage(this.health, amount, this.time.now, PLAYER_IFRAMES_MS);
     if (!result.applied) return;
     this.health = result.health;
+    const unbroken = this.bind;
+    this.bind = breakBind(this.bind);
+    if (this.bind !== unbroken) gameEvents.emit('bindBroken', { x: this.player.x, y: this.player.y });
     gameEvents.emit('playerHurt', { x: this.player.x, y: this.player.y, hpLeft: this.health.hp });
     // Deferred to the next update so the physics step finishes before the level resets.
     if (result.dead) this.deathPending = true;
@@ -993,6 +1055,7 @@ export class LevelScene extends Phaser.Scene {
     this.bossPhaseShown = 0;
     const lost = unsecuredCount(this.run);
     this.run = die(this.run);
+    this.bind = NO_BIND;
     this.refreshBonuses(true);
     this.player.speedMult = this.bonuses.moveSpeedMult;
     this.health = refill({ ...this.health, max: PLAYER_MAX_HP + this.bonuses.maxHpBonus });

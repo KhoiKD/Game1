@@ -115,6 +115,12 @@ export const SOUNDS = {
     { wave: 'triangle', freq: 660, freqEnd: 330, attack: 0.005, decay: 0.3, gain: 0.25 },
     { wave: 'sine', freq: 990, freqEnd: 495, attack: 0.005, decay: 0.3, gain: 0.12, delay: 0.04 },
   ],
+  bindStart: [
+    { wave: 'sine', freq: 330, freqEnd: 660, attack: 0.05, decay: 0.4, gain: 0.16 },
+  ],
+  bindBroken: [
+    { wave: 'sawtooth', freq: 420, freqEnd: 110, attack: 0.002, decay: 0.22, gain: 0.16, filter: { type: 'lowpass', freq: 1600 } },
+  ],
   captured: [
     ...arpeggio([72, 79, 84, 88, 91], 0.05, 'sine', 0.2, 0.4),
     { wave: 'noise', freq: 0, attack: 0.15, decay: 0.35, gain: 0.12, filter: { type: 'highpass', freq: 5000 } },

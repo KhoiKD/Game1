@@ -28,6 +28,8 @@ export function installAudio(target: Phaser.Game): void {
   gameEvents.on('shot', (e) => sfx(`shot-${e.archetype}`, shotRecipe(e.archetype, e.element), e));
   gameEvents.on('enemyHit', (e) => sfx(e.crit ? 'crit' : 'hit', hitRecipe(e.element, e.crit, e.effect), e));
   gameEvents.on('weakened', (e) => fixed('weakened', e));
+  gameEvents.on('bindStart', (e) => fixed('bindStart', e));
+  gameEvents.on('bindBroken', (e) => fixed('bindBroken', e));
   gameEvents.on('captured', (e) => fixed('captured', e));
   gameEvents.on('defeated', (e) => fixed(e.boss ? 'bossDefeated' : 'defeated', e));
   gameEvents.on('explosion', (e) => fixed('explosion', e));
