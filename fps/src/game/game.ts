@@ -169,8 +169,15 @@ export class Game {
   private readonly started = new Set<string>();
   private readonly announced = new Set<string>();
 
-  constructor(private saved: FpsSave = newSave('vanguard'), seed = Date.now()) {
+  constructor(private saved: FpsSave = newSave('vanguard'), seed = Date.now(), readonly showcase = false) {
     this.rng = createRng(seed);
+    if (showcase) {
+      // Only the first stretch of the valley, with the one weapon type that has its finished model.
+      const { valley } = this;
+      valley.areas = valley.areas.slice(0, 1);
+      valley.checkpoints = valley.checkpoints.slice(0, 2);
+      valley.caches = valley.caches.slice(0, 2).map((cache, i) => ({ ...cache, weapon: i === 0 ? 'bramble-repeater' : 'dusk-repeater' }));
+    }
     this.classDef = classDefs[saved.classId] ?? Object.values(classDefs)[0]!;
     this.run = createRunState(saved.inventory, saved.spirits, saved.xp);
     if (saved.run) {
@@ -290,6 +297,8 @@ export class Game {
     this.bossAwake = false;
     for (const area of this.valley.areas) this.spawnWave(area, 1);
     const { boss } = this.valley;
+    this.syncBarriers();
+    if (this.showcase) return;
     const y = this.valley.ground.height(boss.x, boss.z);
     const komodrake = new Foe('boss', getBossStats(boss.kind), null, 1, true, { x: boss.x, y, z: boss.z });
     komodrake.yaw = Math.PI;
@@ -304,6 +313,7 @@ export class Game {
       const y = standingHeight(this.valley, spawn.x, spawn.z);
       const foe = new Foe(spawn.id, getEnemyStats(spawn.kind), area.id, wave, false, { x: spawn.x, y, z: spawn.z });
       foe.yaw = Math.PI + (this.rng() - 0.5);
+      foe.creature.ground = (x, z) => this.valley.world.groundAt(x, z, foe.y + 0.9, 0.05, 0);
       if (wave === 2) {
         foe.alerted = true;
         foe.set('emerging', this.now + this.rng() * 500, 800);
@@ -612,6 +622,11 @@ export class Game {
     if (options.precise) this.stats.precision += 1;
     foe.hp = Math.max(0, foe.hp - result.amount);
     foe.hitAt = this.now;
+    if (options.direct) {
+      const { eye } = this;
+      const gap = dist(at, eye) || 1;
+      foe.creature.knock?.((at.x - eye.x) / gap, (at.y - eye.y) / gap, (at.z - eye.z) / gap, clamp((result.amount / foe.maxHp) * 2.6, 0.16, 1.1));
+    }
     if (foe.isBoss && !this.bossAwake) this.wakeBoss();
     foe.alerted = true;
     const effect = result.effectiveness === 'weak' ? 'resisted' : result.effectiveness;
@@ -671,6 +686,7 @@ export class Game {
     const id = foe.isBoss ? 'boss' : foe.id;
     foe.hp = 0;
     foe.mode = 'gone';
+    foe.fate = drops ? 'beaten' : 'bound';
     this.stats.defeats += 1;
     const levelBefore = this.level;
     this.run = addXp(defeatEnemy(this.run, id), foe.stats.xp);
@@ -680,7 +696,7 @@ export class Game {
     if (drops) {
       this.events.emit('defeated', { ...foe.middle, element: foe.element, boss: foe.isBoss });
       const item = rollDropFor(foe.stats.dropTable, this.rng);
-      if (item) this.dropPod(item, foe.x, foe.z);
+      if (item) this.dropPod(this.showcase ? this.asRifle(item) : item, foe.x, foe.z);
     }
     if (this.level > levelBefore) this.events.emit('toast', { text: `Level ${this.level}`, tone: 'good' });
     this.refresh();
@@ -694,6 +710,12 @@ export class Game {
       }
     }
     if (foe.isBoss) this.clear();
+  }
+
+  /** The showcase turns every drop into a pulse rifle of the same rarity. */
+  private asRifle(item: WeaponInstance): WeaponInstance {
+    const rifles = weaponData.weapons.filter((w) => w.archetype === 'pulse-rifle');
+    return { ...item, baseId: rifles[Math.floor(this.rng() * rifles.length)]!.id, perks: rollPerks('pulse-rifle', item.rarity, lootRules, this.rng) };
   }
 
   private dropPod(item: WeaponInstance, x: number, z: number): void {
@@ -1049,6 +1071,10 @@ export class Game {
       this.restore();
       this.store();
       this.events.emit('checkpoint', { x: point.x, y: this.body.y, z: point.z });
+      if (this.showcase && point.id === 'narrows') {
+        this.clear();
+        return;
+      }
       this.events.emit('toast', { text: fresh ? `${point.name}: checkpoint reached` : 'Progress secured', tone: 'good' });
     }
   }

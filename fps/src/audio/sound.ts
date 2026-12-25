@@ -7,10 +7,14 @@ import { Score } from './score';
 
 /** Heavier shots than the side-scroller's: a crack, a body, and a tail that rolls off the cliffs. */
 const BODY: Record<string, Voice[]> = {
+  // A click of the works, a dry crack, a punch in the chest, a buzz of sap, and the bolt coming home.
   'pulse-rifle': [
-    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.07, gain: 0.5, filter: { type: 'bandpass', freq: 1500, freqEnd: 500, q: 0.6 } },
-    { wave: 'triangle', freq: 190, freqEnd: 62, attack: 0.001, decay: 0.09, gain: 0.55 },
-    { wave: 'noise', freq: 0, attack: 0.01, decay: 0.32, gain: 0.07, delay: 0.03, filter: { type: 'lowpass', freq: 1100, freqEnd: 240 } },
+    { wave: 'noise', freq: 0, attack: 0.0005, decay: 0.012, gain: 0.5, filter: { type: 'highpass', freq: 3800 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.075, gain: 0.62, filter: { type: 'bandpass', freq: 1900, freqEnd: 420, q: 0.55 } },
+    { wave: 'sine', freq: 172, freqEnd: 44, attack: 0.001, decay: 0.12, gain: 0.85 },
+    { wave: 'sawtooth', freq: 620, freqEnd: 130, attack: 0.001, decay: 0.05, gain: 0.13, filter: { type: 'lowpass', freq: 2600, freqEnd: 600 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.022, gain: 0.12, delay: 0.034, filter: { type: 'bandpass', freq: 2900, q: 2.4 } },
+    { wave: 'noise', freq: 0, attack: 0.008, decay: 0.28, gain: 0.07, delay: 0.02, filter: { type: 'lowpass', freq: 900, freqEnd: 180 } },
   ],
   'spread-gun': [
     { wave: 'noise', freq: 0, attack: 0.001, decay: 0.2, gain: 0.85, filter: { type: 'lowpass', freq: 3200, freqEnd: 260 } },
@@ -42,6 +46,34 @@ const BODY: Record<string, Voice[]> = {
 const LOUD: Record<string, number> = { beam: 2.4, 'melee-burst': 2.6 };
 
 const EXTRA = {
+  cellOut: [
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.03, gain: 0.4, filter: { type: 'bandpass', freq: 2300, q: 2.2 } },
+    { wave: 'noise', freq: 0, attack: 0.02, decay: 0.14, gain: 0.16, delay: 0.03, filter: { type: 'bandpass', freq: 900, freqEnd: 1700, q: 1.1 } },
+    { wave: 'triangle', freq: 520, freqEnd: 150, attack: 0.002, decay: 0.2, gain: 0.12, delay: 0.02 },
+  ],
+  cellIn: [
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.028, gain: 0.55, filter: { type: 'bandpass', freq: 1500, q: 1.6 } },
+    { wave: 'sine', freq: 150, freqEnd: 70, attack: 0.001, decay: 0.09, gain: 0.5 },
+    { wave: 'triangle', freq: 180, freqEnd: 640, attack: 0.05, decay: 0.32, gain: 0.13, delay: 0.05 },
+  ],
+  bolt: [
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.03, gain: 0.32, filter: { type: 'bandpass', freq: 2700, q: 2 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.04, gain: 0.5, delay: 0.075, filter: { type: 'bandpass', freq: 1700, q: 1.8 } },
+    { wave: 'sine', freq: 210, freqEnd: 95, attack: 0.001, decay: 0.06, gain: 0.3, delay: 0.075 },
+  ],
+  chip: [
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.05, gain: 0.3, filter: { type: 'bandpass', freq: 1300, freqEnd: 500, q: 0.9 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.025, gain: 0.1, delay: 0.09, filter: { type: 'bandpass', freq: 3100, q: 3 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.02, gain: 0.07, delay: 0.16, filter: { type: 'bandpass', freq: 3700, q: 3 } },
+  ],
+  thud: [
+    { wave: 'sine', freq: 120, freqEnd: 48, attack: 0.001, decay: 0.09, gain: 0.55 },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.05, gain: 0.3, filter: { type: 'bandpass', freq: 900, freqEnd: 380, q: 1.1 } },
+  ],
+  burnAway: [
+    { wave: 'noise', freq: 0, attack: 0.08, decay: 1.0, gain: 0.3, filter: { type: 'bandpass', freq: 700, freqEnd: 2600, q: 0.7 } },
+    { wave: 'sine', freq: 95, freqEnd: 40, attack: 0.002, decay: 0.4, gain: 0.5 },
+  ],
   step: [{ wave: 'noise', freq: 0, attack: 0.004, decay: 0.06, gain: 0.13, filter: { type: 'bandpass', freq: 520, freqEnd: 260, q: 0.9 } }],
   jump: [{ wave: 'noise', freq: 0, attack: 0.01, decay: 0.12, gain: 0.12, filter: { type: 'bandpass', freq: 600, freqEnd: 1100, q: 0.9 } }],
   boost: [
@@ -88,6 +120,8 @@ export class Sound {
   private score: Score | null = null;
   private context: AudioContext | null = null;
   private game: Game | null = null;
+  /** The valley's echo; gunfire is sent through it as well as straight out. */
+  private canyon: GainNode | null = null;
   private readonly heard = new WeakSet<Game>();
 
   constructor(private levels: Levels) {}
@@ -99,6 +133,7 @@ export class Sound {
       this.context = new AudioContext();
       this.engine = new AudioEngine(this.context, { ...this.levels, music: 0 });
       this.score = new Score(this.context, this.levels);
+      this.canyon = canyon(this.context);
     }
     void this.context.resume();
   }
@@ -113,6 +148,32 @@ export class Sound {
   hush(quiet: boolean): void {
     this.score?.duck(quiet);
   }
+
+  /** The moments of a reload: the cell leaves, a fresh one seats, and the bolt runs home. */
+  reloadBeat(beat: number): void {
+    const recipe = beat < 0.5 ? EXTRA.cellOut : beat < 0.8 ? EXTRA.cellIn : EXTRA.bolt;
+    this.play(`reload-${beat}`, recipe, undefined, 0.9);
+  }
+
+  /** A burst of noise thrown at the cliffs. What comes back is the echo alone. */
+  private echo(power: number, bright: number): void {
+    const { context, canyon: send, levels } = this;
+    if (!context || !send || levels.muted) return;
+    const now = context.currentTime;
+    const source = context.createBufferSource();
+    source.buffer = (this.crack ??= noiseBurst(context));
+    source.playbackRate.value = 0.9 + Math.random() * 0.2;
+    const tone = context.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.value = bright;
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(power * levels.sfx, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.12);
+    source.connect(tone).connect(gain).connect(send);
+    source.start(now);
+    source.stop(now + 0.14);
+  }
+  private crack: AudioBuffer | null = null;
 
   click(): void {
     this.engine?.play('click', SOUNDS.click);
@@ -139,13 +200,22 @@ export class Sound {
       const body = BODY[archetype];
       return body ? [...body, ...shotRecipe(archetype, element).slice(-1).filter(() => element !== 'kinetic')] : shotRecipe(archetype, element);
     };
-    events.on('shot', (e) => at(`shot-${e.archetype}`, shot(e.archetype, e.element), undefined, LOUD[e.archetype] ?? 0.8));
+    events.on('shot', (e) => {
+      at(`shot-${e.archetype}`, shot(e.archetype, e.element), undefined, LOUD[e.archetype] ?? 0.8);
+      if (e.archetype !== 'beam' && e.archetype !== 'melee-burst') this.echo(0.5, 2200);
+    });
+    events.on('impact', (e) => {
+      if (e.archetype !== 'beam' && e.archetype !== 'melee-burst') extra('chip', e, 0.9);
+    });
     events.on('hit', (e) => {
-      if (e.direct) at(e.crit ? 'crit' : 'hit', hitRecipe(e.element, e.crit, e.effect), undefined, 0.75);
+      if (!e.direct) return;
+      at(e.crit ? 'crit' : 'hit', hitRecipe(e.element, e.crit, e.effect), undefined, 0.6);
+      extra('thud', e, 1.1);
     });
     events.on('explosion', (e) => {
       named('explosion', e);
       at('boom', EXTRA.quake, e, 0.6);
+      this.echo(0.9, 900);
     });
     events.on('telegraph', (e) => named(e.boss ? 'bossTelegraph' : 'telegraph', e, 1.5));
     events.on('foeShot', (e) => at('foeShot', hitRecipe(e.element, false, 'resisted'), e, 0.8));
@@ -154,7 +224,10 @@ export class Sound {
     events.on('bindStart', () => named('bindStart'));
     events.on('bindBroken', () => named('bindBroken'));
     events.on('captured', () => named('captured'));
-    events.on('defeated', (e) => named(e.boss ? 'bossDefeated' : 'defeated', e));
+    events.on('defeated', (e) => {
+      named(e.boss ? 'bossDefeated' : 'defeated', e);
+      extra('burnAway', e, 1.3);
+    });
     events.on('playerHurt', (e) => (e.health ? named('hurt', undefined, 0.9) : extra('shieldHit')));
     events.on('shieldBroke', () => extra('shieldBroke'));
     events.on('shieldCharging', () => extra('shieldCharge'));
@@ -162,7 +235,9 @@ export class Sound {
     events.on('checkpoint', () => named('checkpoint'));
     events.on('loot', (e) => at('loot', lootRecipe(e.rarity)));
     events.on('ability', () => named('ability'));
-    events.on('reload', () => named('reload'));
+    events.on('reload', () => {
+      if (this.game?.weapon.archetype !== 'pulse-rifle') named('reload');
+    });
     events.on('swap', () => named('swap'));
     events.on('step', (e) => extra('step', undefined, e.sprint ? 3.4 : 2.2));
     events.on('jump', (e) => extra(e.second ? 'boost' : 'jump'));
@@ -190,4 +265,46 @@ export class Sound {
     if (gain < 0.03) return;
     engine.play(key, gain === 1 ? recipe : recipe.map((voice) => ({ ...voice, gain: Math.min(1, voice.gain * gain) })), pan);
   }
+}
+
+function noiseBurst(context: AudioContext): AudioBuffer {
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.15), context.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  return buffer;
+}
+
+/** The shape of the valley, as a sound: a few hard returns off near walls, then a long, darkening wash. */
+function canyon(context: AudioContext): GainNode {
+  const rate = context.sampleRate;
+  const seconds = 2.6;
+  const impulse = context.createBuffer(2, Math.ceil(rate * seconds), rate);
+  const walls = [[0.09, 0.55, 0], [0.13, 0.5, 1], [0.21, 0.4, 0], [0.29, 0.34, 1], [0.43, 0.24, 0], [0.61, 0.17, 1], [0.88, 0.1, 0]] as const;
+  for (let channel = 0; channel < 2; channel++) {
+    const data = impulse.getChannelData(channel);
+    let low = 0;
+    for (let i = 0; i < data.length; i++) {
+      const t = i / rate;
+      const dark = Math.min(1, 0.55 * Math.exp(-t * 2.1) + 0.05);
+      low += ((Math.random() * 2 - 1) - low) * dark;
+      data[i] = low * 0.2 * Math.exp(-t * 2.6) * Math.min(1, t * 14);
+    }
+    for (const [at, gain, side] of walls) {
+      const from = Math.floor((at + channel * 0.004) * rate);
+      const near = side === channel ? 1 : 0.45;
+      let soft = 0;
+      for (let k = 0; k < rate * 0.02; k++) {
+        soft += ((Math.random() * 2 - 1) - soft) * 0.5;
+        data[from + k]! += soft * gain * near * Math.exp(-k / (rate * 0.005));
+      }
+    }
+  }
+  const reverb = context.createConvolver();
+  reverb.normalize = false;
+  reverb.buffer = impulse;
+  const input = context.createGain();
+  const out = context.createGain();
+  out.gain.value = 0.48;
+  input.connect(reverb).connect(out).connect(context.destination);
+  return input;
 }

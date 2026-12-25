@@ -49,6 +49,8 @@ export class Foe {
   phase = 0;
   attacks = 0;
   stoodUp = false;
+  /** How it left the field, once it has. */
+  fate: 'bound' | 'beaten' | null = null;
   status: StatusState = NO_STATUS;
   mods: StatusModifiers = NO_MODIFIERS;
   windowEnds = 0;

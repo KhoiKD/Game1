@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { sculptMaterial, type SculptMaterial } from './materials';
+import { buildRig } from './rigs';
 import { Sculpt, type LoftRing, type Surface } from './sculpt';
 
 /**
@@ -39,6 +40,12 @@ export interface Creature {
   radius: number;
   mouth: THREE.Object3D;
   animate(pose: Pose): void;
+  /** Height of the ground under a point, for creatures that place their feet. */
+  ground?: ((x: number, z: number) => number) | null;
+  /** Chooses between the detailed and the simple shape. */
+  close?(near: boolean): void;
+  /** Pushes the body the way a blow travelled. */
+  knock?(x: number, y: number, z: number, strength: number): void;
 }
 
 const EYE = (color: number, glow = 5): Surface => ({ color, glow });
@@ -498,6 +505,9 @@ function buildKomodrake(): Creature {
 /** Model for an enemy, by creature family. Throws for a family that has no model here yet. */
 export function buildCreature(family: string, stage: number, boss: boolean): Creature {
   if (boss && family === 'ember-komodo') return buildKomodrake();
+  // Sculpted, jointed versions where they exist; the simple models serve everything else, and the tests.
+  const rig = buildRig(family);
+  if (rig) return rig;
   switch (family) {
     case 'verdant-stickinsect':
       return buildStick(stage);

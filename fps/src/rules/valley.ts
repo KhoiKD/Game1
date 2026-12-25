@@ -99,7 +99,7 @@ export class Ground implements HeightField {
   }
 }
 
-export type PropKind = 'pillar' | 'stump' | 'wall' | 'slab' | 'step' | 'rock' | 'monolith' | 'barrier' | 'plinth';
+export type PropKind = 'pillar' | 'stump' | 'wall' | 'slab' | 'step' | 'rock' | 'monolith' | 'barrier' | 'plinth' | 'tree';
 
 /** Something solid that is also drawn. `solid` is exactly what blocks the player. */
 export interface Prop {
@@ -184,6 +184,12 @@ export function buildValley(): Valley {
     const y = base(x, z, r);
     return add(kind, { kind: 'cylinder', x, z, y0: y - 0.8, y1: y + h, hx: r, hz: r, yaw: hash2(count, 5) * 6 });
   };
+  /** A tree at the valley's edge. Its trunk stops the player; its crown is only drawn. */
+  const tree = (side: number, z: number, inside: number): Prop => {
+    let off = 0;
+    while (beyondFloor(centreX(z) + side * off, z) < -inside) off += 0.2;
+    return round('tree', side * off, z, 0.42, 4.5);
+  };
   const barrier = (id: string, z: number): string => {
     const y = ground.height(centreX(z), z);
     add('barrier', { kind: 'box', x: centreX(z), z, y0: y - 3, y1: y + 9, hx: 13, hz: 0.9, yaw: 0, active: true }, id);
@@ -197,6 +203,10 @@ export function buildValley(): Valley {
   round('rock', 6.4, 9, 1.5, 1.5);
   round('stump', 4.6, -12, 0.8, 1.5);
   box('plinth', -2.8, -14, 1.3, 0.85, 1.3, 0.3);
+
+  tree(-1, -7, -0.9);
+  tree(1, -20, -0.9);
+  tree(-1, -24, -0.9);
 
   // --- Bramble Shelf.
   box('wall', -7, -41, 5.2, 1.45, 0.9, 0.25);
@@ -216,6 +226,11 @@ export function buildValley(): Valley {
   boxAt('step', 8.2, -64, 1.6, shelf - 2, shelf + 1.2, 4);
   boxAt('step', 6.8, -64, 1.4, shelf - 2, shelf + 0.65, 4);
   boxAt('plinth', 17, -66, 1.2, shelf + 1.8, shelf + 3.05, 1.2, 0.4);
+
+  tree(-1, -38, -0.9);
+  tree(1, -37, -0.9);
+  tree(-1, -72, -0.9);
+  tree(1, -80, -0.9);
 
   // --- The sunken court, crossed by what is left of the old causeway.
   // The deck clears the highest ground beneath it, so anyone can walk under it upright.

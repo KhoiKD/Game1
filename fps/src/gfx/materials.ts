@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { fbm2 } from '../rules/noise';
 
 /** Direction toward the sun, shared by the sky, the lights, and the haze. */
-export const SUN = new THREE.Vector3(-0.62, 0.46, -0.52).normalize();
-export const HAZE = new THREE.Color(0x9fc4bd);
-const HAZE_SUN = new THREE.Color(0xffd3a1);
+export const SUN = new THREE.Vector3(-0.5126, 0.7431, -0.4303).normalize();
+export const SUN_COLOR = new THREE.Color(1, 0.83, 0.62);
+export const HAZE = new THREE.Color(0.2, 0.3, 0.31);
+const HAZE_SUN = new THREE.Color(1.05, 0.72, 0.44);
 
 const glsl = (c: THREE.Color): string => `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`;
 const glslDir = `vec3(${SUN.x.toFixed(4)}, ${SUN.y.toFixed(4)}, ${SUN.z.toFixed(4)})`;
@@ -243,4 +244,48 @@ export function glowTexture(): THREE.Texture {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   return new THREE.CanvasTexture(canvas);
+}
+
+/** A burst of flame from the side of a barrel: a hot middle, uneven tongues, and a soft halo. */
+export function flashTexture(): THREE.Texture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.translate(size / 2, size / 2);
+  ctx.globalCompositeOperation = 'lighter';
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, size / 2);
+  halo.addColorStop(0, 'rgba(255,225,185,0.4)');
+  halo.addColorStop(0.25, 'rgba(255,170,90,0.07)');
+  halo.addColorStop(1, 'rgba(255,120,40,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(-size / 2, -size / 2, size, size);
+  for (let i = 0; i < 26; i++) {
+    // Five strong tongues with ragged ones between them.
+    const strong = i < 5;
+    const a = strong ? (i / 5) * Math.PI * 2 + 0.3 : Math.random() * Math.PI * 2;
+    const long = (strong ? 0.4 + Math.random() * 0.09 : 0.12 + Math.random() * 0.22) * size;
+    const wide = (strong ? 0.075 : 0.045) * size * (0.7 + Math.random() * 0.5);
+    ctx.save();
+    ctx.rotate(a);
+    const g = ctx.createLinearGradient(0, 0, long, 0);
+    g.addColorStop(0, 'rgba(255,250,235,0.85)');
+    g.addColorStop(0.4, 'rgba(255,205,120,0.5)');
+    g.addColorStop(1, 'rgba(255,120,40,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-wide * 0.3, 0);
+    ctx.quadraticCurveTo(long * 0.25, -wide, long, (Math.random() - 0.5) * wide);
+    ctx.quadraticCurveTo(long * 0.25, wide, -wide * 0.3, 0);
+    ctx.fill();
+    ctx.restore();
+  }
+  const core = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 0.13);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(1, 'rgba(255,230,180,0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(-size / 2, -size / 2, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }

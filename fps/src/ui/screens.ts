@@ -61,20 +61,41 @@ export class Screens {
     this.show(el('div', { class: 'title' }, el('h1', {}, 'Tamerunner'), el('p', {}, text)), false);
   }
 
-  title(save: FpsSave | null, touchOnly: boolean, on: { resume(): void; fresh(): void; settings(): void }): void {
+  /** For phones: what this is and where to play it, over a still of the valley. */
+  elsewhere(picture: string): void {
+    this.show(
+      el('div', { class: 'title still' },
+        el('h1', {}, 'Tamerunner'),
+        el('p', {}, 'The first fight of Thornway, rebuilt.'),
+        el('p', { class: 'note' }, 'This needs a computer with a keyboard and mouse. Open the same page there to play.'),
+      ),
+      false,
+    );
+    document.body.style.background = `#071013 url(${picture}) center / cover`;
+  }
+
+  /** The loading screen, with a bar that follows how much has arrived. */
+  progress(share: number): void {
+    if (!this.bar?.isConnected) {
+      this.bar = el('i', {});
+      this.show(el('div', { class: 'title' }, el('h1', {}, 'Tamerunner'), el('p', {}, 'Loading the valley…'), el('div', { class: 'bar' }, this.bar)), false);
+    }
+    this.bar.style.width = `${Math.round(share * 100)}%`;
+  }
+  private bar: HTMLElement | null = null;
+
+  title(save: FpsSave | null, on: { resume(): void; fresh(): void; settings(): void }): void {
     const best = save?.bestSeconds ? ` Best time ${clock(save.bestSeconds)}.` : '';
     this.show(
       el('div', { class: 'title' },
         el('h1', {}, 'Tamerunner'),
-        el('p', {}, 'Cross Thornway on foot. Bring its creatures down, bind their spirits, and take the Kiln from Komodrake.'),
-        touchOnly
-          ? el('p', { class: 'note' }, 'This version needs a computer with a keyboard and mouse. Open the same page there to play.')
-          : el('div', { class: 'stack' },
-              save && el('button', { class: 'main', click: on.resume }, save.run ? 'Continue' : 'Enter the valley'),
-              el('button', { class: save ? '' : 'main', click: on.fresh }, save ? 'Start over' : 'Begin'),
-              el('button', { click: on.settings }, 'Settings and controls'),
-            ),
-        save && !touchOnly && el('p', { class: 'note' }, `${classDefs[save.classId]!.name}, ${save.spirits.spirits.length} spirits, ${save.clears} ${save.clears === 1 ? 'clear' : 'clears'}.${best}`),
+        el('p', {}, 'The first fight of Thornway, rebuilt. Go down to the Bramble Shelf, bring its creatures down, and bind their spirits.'),
+        el('div', { class: 'stack' },
+          save && el('button', { class: 'main', click: on.resume }, save.run ? 'Continue' : 'Enter the valley'),
+          el('button', { class: save ? '' : 'main', click: on.fresh }, save ? 'Start over' : 'Begin'),
+          el('button', { click: on.settings }, 'Settings and controls'),
+        ),
+        save && el('p', { class: 'note' }, `${classDefs[save.classId]!.name}, ${save.spirits.spirits.length} spirits, ${save.clears} ${save.clears === 1 ? 'clear' : 'clears'}.${best}`),
       ),
       false,
     );
@@ -228,12 +249,11 @@ export class Screens {
 
   cleared(game: Game, best: number | null, on: { again(): void; loadout(): void; title(): void }): void {
     const { stats } = game;
-    const boss = game.run.spirits.spirits.some((s) => s.boss);
     const stat = (value: string, label: string): HTMLElement => el('div', {}, el('b', {}, value), label);
     this.show(
       el('div', { class: 'sheet narrow' },
-        el('h2', {}, 'Thornway is yours'),
-        el('p', {}, boss ? 'Komodrake\'s spirit walks with you now.' : 'Komodrake got away this time. Bind it on another run to keep its spirit.'),
+        el('h2', {}, 'The Bramble Shelf is clear'),
+        el('p', {}, 'This is as far as the rebuilt valley goes. The rest of Thornway still has its old look.'),
         el('div', { class: 'stats' },
           stat(clock(stats.seconds), best !== null && best < stats.seconds ? `Time (best ${clock(best)})` : 'Time, your best yet'),
           stat(String(stats.captures), 'Creatures bound'),

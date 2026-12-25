@@ -73,3 +73,16 @@ select { font: 500 17px var(--words); color: var(--text); background: #12211f; b
 .stats b { display: block; font: 700 30px var(--numbers); font-variant-numeric: tabular-nums; }
 @media (max-width: 860px) { .loadout { grid-template-columns: 1fr; } .items { max-height: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.title .bar {
+  width: min(22rem, 70vw);
+  height: 3px;
+  margin-top: 1.4rem;
+  background: rgb(255 255 255 / 0.14);
+}
+.title .bar i {
+  display: block;
+  height: 100%;
+  background: #7ef7b4;
+  transition: width 0.25s;
+}

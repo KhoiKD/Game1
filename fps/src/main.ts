@@ -3,13 +3,16 @@ import { loadFonts } from '../../src/ui/fonts';
 import { Sound } from './audio/sound';
 import { Controls } from './controls';
 import { Game } from './game/game';
-import { loadSave, newSave, storeSave, type FpsSave } from './game/save';
+import { SHOWCASE_SAVE_KEY, loadSave, showcaseSave, storeSave, type FpsSave } from './game/save';
 import type { Foe } from './game/foe';
 import { ELEMENT_COLOR, STATUS_COLOR } from '../../src/ui/elementColors';
 import { activeStatuses } from '../../src/systems/status';
+import { buildCreature } from './gfx/creatures';
 import { Effects } from './gfx/effects';
 import { Hand } from './gfx/hand';
+import type { RigMaterial } from './gfx/rigs';
 import type { DetailName } from './gfx/quality';
+import { library } from './gfx/library';
 import { View } from './gfx/view';
 import { eyeHeight } from './rules/movement';
 import { GUN_FEEL } from './tuning';
@@ -22,6 +25,7 @@ const STEP = 1 / 60;
 const PALE_GOLD = new THREE.Color(1, 0.86, 0.5);
 const WHITE = new THREE.Color(1, 1, 1);
 const SAP = new THREE.Color(0.35, 1, 0.6);
+const EMBER = new THREE.Color(1, 0.42, 0.1);
 
 type Mode = 'title' | 'play' | 'menu' | 'cleared';
 
@@ -41,12 +45,15 @@ class App {
   private effects!: Effects;
   private hand!: Hand;
   private hud!: Hud;
-  private save: FpsSave | null = loadSave();
+  private save: FpsSave | null = loadSave(SHOWCASE_SAVE_KEY);
   private mode: Mode = 'title';
   private last = performance.now();
   private spare = 0;
   private stage: THREE.Object3D[] = [];
   private readonly shown = new Map<Foe, THREE.Object3D>();
+  /** Creatures that are out of the fight and still burning away, or streaming into the player's hand. */
+  private leaving: { foe: Foe; age: number }[] = [];
+  private punch = 0;
   private shake = 0;
   private hurt = 0;
   private tilt = 0;
@@ -57,7 +64,7 @@ class App {
 
   constructor() {
     document.getElementById('hud')!.append(this.hudCanvas);
-    this.game = new Game(this.save ?? newSave('vanguard'));
+    this.game = new Game(this.save ?? showcaseSave('vanguard'), Date.now(), true);
     this.view = new View(this.canvas, this.game.valley, this.settings.detail === 'auto' ? 'medium' : this.settings.detail);
     this.stageGame();
     this.controls.onKey = (code) => this.key(code);
@@ -72,8 +79,23 @@ class App {
       if (document.hidden && this.mode === 'play') this.pause();
     });
     this.resize();
-    this.view.renderer.compile(this.view.scene, this.view.camera);
+  }
+
+  /** Builds every shader while the loading screen is still up, draws one hidden frame, and opens the title. */
+  async start(): Promise<void> {
+    const { view, game } = this;
+    // A creature that only appears later is shown once here, so its first entrance is smooth.
+    const extra = [buildCreature('ember-fireant', 1, false)];
+    for (const { root } of extra) view.scene.add(root);
+    for (const foe of game.foes) this.dress(foe);
+    this.hand.update(1 / 60, view.camera, view.handCamera, this.effects.muzzle);
+    await view.renderer.compileAsync(view.scene, view.camera);
+    await view.renderer.compileAsync(view.handScene, view.handCamera);
+    this.drift();
+    view.render(1 / 60);
+    for (const { root } of extra) root.removeFromParent();
     this.openTitle();
+    this.last = performance.now();
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -93,7 +115,7 @@ class App {
     this.stage.push(this.effects.group);
     game.onSave = (save) => {
       this.save = save;
-      storeSave(save);
+      storeSave(save, SHOWCASE_SAVE_KEY);
     };
     const { events } = game;
     const bump = (amount: number): void => {
@@ -106,7 +128,12 @@ class App {
     });
     events.on('explosion', (e) => bump(0.7 * Math.max(0, 1 - this.away(e) / (e.radius * 4))));
     events.on('shock', (e) => bump(0.9 * Math.max(0, 1 - this.away(e) / 34)));
-    events.on('shot', (e) => bump((GUN_FEEL[e.archetype]?.kickPitch ?? 0) * 0.045));
+    events.on('shot', (e) => {
+      bump((GUN_FEEL[e.archetype]?.kickPitch ?? 0) * 0.075);
+      this.punch = Math.min(1, this.punch + 0.28);
+    });
+    events.on('explosion', () => (this.punch = 1));
+    this.hand.onBeat = (beat) => this.sound.reloadBeat(beat);
     events.on('land', (e) => bump(Math.min(0.25, e.speed * 0.012)));
     events.on('bossWake', () => bump(0.7));
     events.on('cleared', () => (this.clearedAt = performance.now()));
@@ -118,8 +145,8 @@ class App {
 
   private startRun(save: FpsSave): void {
     this.save = save;
-    storeSave(save);
-    this.game = new Game(save);
+    storeSave(save, SHOWCASE_SAVE_KEY);
+    this.game = new Game(save, Date.now(), true);
     this.mode = 'menu';
     this.stageGame();
     this.lock();
@@ -131,10 +158,9 @@ class App {
     this.hud.clear();
     this.sound.attach(null);
     this.sound.hush(false);
-    const touchOnly = window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches;
-    this.screens.title(this.save, touchOnly, {
+    this.screens.title(this.save, {
       resume: () => this.startRun(this.save!),
-      fresh: () => this.screens.classes(this.save !== null, (id) => this.startRun(newSave(id)), () => this.openTitle()),
+      fresh: () => this.screens.classes(this.save !== null, (id) => this.startRun(showcaseSave(id)), () => this.openTitle()),
       settings: () => this.openSettings(false),
     });
   }
@@ -198,7 +224,7 @@ class App {
       loadout: () => this.openLoadout(() => this.lock()),
       quit: () => {
         // What the last checkpoint banked is already stored.
-        this.save = loadSave() ?? this.save;
+        this.save = loadSave(SHOWCASE_SAVE_KEY) ?? this.save;
         this.openTitle();
       },
     });
@@ -301,21 +327,22 @@ class App {
     this.hand.update(dt, view.camera, view.handCamera, this.effects.muzzle);
     view.handScene.visible = this.mode !== 'title';
     for (const foe of game.foes) this.dress(foe);
-    for (const [foe, root] of this.shown) {
+    for (const [foe] of this.shown) {
       if (foe.mode !== 'gone' && game.foes.includes(foe)) continue;
-      root.removeFromParent();
-      root.traverse((part) => part instanceof THREE.Mesh && part.geometry.dispose());
-      foe.creature.material.dispose();
       this.shown.delete(foe);
+      this.leaving.push({ foe, age: foe.mode === 'gone' ? 0 : 9 });
     }
+    this.leaving = this.leaving.filter((ghost) => this.fadeOut(ghost, dt));
     this.effects.update(dt, view.camera.position, this.spare / STEP, this.canvas.height);
     view.ruins.update((id) => game.barrierOpen(id), dt);
-    const u = view.grade.uniforms;
+    const u = view.pipeline.uniforms;
     this.hurt = Math.max(0, this.hurt - dt * 1.9);
     const frail = game.phase === 'play' && game.vitals.shield <= 0 ? 0.18 + (game.vitals.hp <= 2 ? 0.2 : 0) : 0;
     const playing = this.mode !== 'title';
     u.uHurt!.value = playing ? Math.max(this.hurt, frail) : 0;
     u.uGuard!.value = playing && game.guarded ? 0.8 : 0;
+    this.punch = Math.max(0, this.punch - dt * 6);
+    u.uPunch!.value = this.punch;
     u.uSpeed!.value = playing && (game.body.dashLeft > 0 || game.body.slideLeft > 0) ? 1 : 0;
     u.uFade!.value = playing && game.phase === 'dead' ? Math.min(0.86, (game.now - game.diedAt) / 1400) : 0;
     view.render(dt);
@@ -323,12 +350,40 @@ class App {
     else if (playing) this.hud.clear();
   }
 
+  /** Burns a beaten creature to embers, or draws a bound one apart into light. False once nothing is left. */
+  private fadeOut(ghost: { foe: Foe; age: number }, dt: number): boolean {
+    const { foe } = ghost;
+    const { root, material } = foe.creature;
+    const span = foe.fate === 'bound' ? 0.85 : 1.25;
+    ghost.age += dt;
+    const t = ghost.age / span;
+    const gone = (material as Partial<RigMaterial>).fx as RigMaterial['fx'] | undefined;
+    if (t >= 1 || !gone?.uGone) {
+      root.removeFromParent();
+      root.traverse((part) => part instanceof THREE.Mesh && !(part instanceof THREE.SkinnedMesh) && part.geometry.dispose());
+      material.dispose();
+      return false;
+    }
+    gone.uGone.value = t;
+    gone.uGoneColor.value.setHex(foe.fate === 'bound' ? 0x6dffb4 : ELEMENT_COLOR[foe.element]).lerp(foe.fate === 'bound' ? SAP : EMBER, 0.45);
+    gone.uGlow.value = 1 - t;
+    gone.uEdgeAmount.value = (1 - t) * 1.2;
+    if (foe.fate === 'bound') {
+      root.scale.setScalar(foe.scale * (1 - t * 0.25));
+      root.position.y = foe.y + t * t * 0.7;
+    } else root.position.y = foe.y - t * 0.12;
+    this.effects.shed(foe, t, dt);
+    return true;
+  }
+
   /** The title view: a slow drift above the overlook. */
   private drift(): void {
     const { camera } = this.view;
     const t = performance.now() / 1000;
-    camera.position.set(4.2 + Math.sin(t * 0.05) * 1.2, this.game.valley.ground.height(4, 12) + 2.5 + Math.sin(t * 0.11) * 0.2, 12.5);
-    camera.rotation.set(0.075 + Math.sin(t * 0.07) * 0.01, 0.06 + Math.sin(t * 0.04) * 0.05, 0, 'YXZ');
+    const x = 3.4 + Math.sin(t * 0.05) * 1.1;
+    const z = -27 - Math.sin(t * 0.03) * 2;
+    camera.position.set(x, this.game.valley.ground.height(x, z) + 1.9 + Math.sin(t * 0.11) * 0.2, z);
+    camera.rotation.set(0.05 + Math.sin(t * 0.07) * 0.01, 0.05 + Math.sin(t * 0.04) * 0.06, 0, 'YXZ');
     this.setFov(80);
   }
 
@@ -378,7 +433,9 @@ class App {
       view.scene.add(root);
       this.shown.set(foe, root);
     }
-    root.visible = Math.hypot(foe.x - view.camera.position.x, foe.z - view.camera.position.z) < 120;
+    const away = Math.hypot(foe.x - view.camera.position.x, foe.z - view.camera.position.z);
+    root.visible = away < 120;
+    foe.creature.close?.(away < view.detail.near * 0.8);
     const { fx } = material;
     const struck = Math.max(0, 1 - (game.now - foe.hitAt) / 110);
     const pulse = 0.5 + 0.5 * Math.sin(game.now / 90);
@@ -386,21 +443,23 @@ class App {
     fx.uGlow.value = foe.weakened && !foe.stoodUp ? 0.25 : 1;
     if (struck > 0) {
       fx.uWash.value.copy(WHITE);
-      fx.uWashAmount.value = struck * (foe.isBoss ? 0.08 : 0.28);
+      fx.uWashAmount.value = struck * (foe.isBoss ? 0.08 : 0.2);
     } else if (warning) {
       fx.uWash.value.copy(PALE_GOLD);
-      fx.uWashAmount.value = 0.05 + 0.11 * pulse;
+      fx.uWashAmount.value = (0.05 + 0.11 * pulse) * ('uGone' in fx ? 0.45 : 1);
     } else fx.uWashAmount.value = 0;
     const status = activeStatuses(foe.status, game.now)[0];
+    // Sculpted creatures carry their own shading, so their state is a thin rim rather than a wash.
+    const quiet = 'uGone' in fx ? 0.42 : 1;
     if (warning) {
       fx.uEdge.value.copy(PALE_GOLD);
-      fx.uEdgeAmount.value = 0.8 + pulse * 1.2;
+      fx.uEdgeAmount.value = (0.8 + pulse * 1.2) * quiet;
     } else if (foe.weakened) {
       fx.uEdge.value.copy(SAP);
-      fx.uEdgeAmount.value = foe.isBoss ? 0.35 + pulse * 0.45 : 0.7 + pulse * 0.9;
+      fx.uEdgeAmount.value = foe.isBoss ? 0.35 + pulse * 0.45 : (0.7 + pulse * 0.9) * quiet;
     } else {
       fx.uEdge.value.setHex(status ? STATUS_COLOR[status] : ELEMENT_COLOR[foe.element]);
-      fx.uEdgeAmount.value = status ? (foe.isBoss ? 0.6 : 1.6) : 0.5;
+      fx.uEdgeAmount.value = status ? (foe.isBoss ? 0.6 : 1.6 * quiet) : 0.5 * quiet * quiet;
     }
   }
 
@@ -426,14 +485,31 @@ class App {
   }
 }
 
+const touchOnly = (): boolean => window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches;
+
 async function boot(): Promise<void> {
   const screens = new Screens(document.getElementById('screen')!, () => {});
   screens.loading('Growing the valley…');
   await loadFonts();
+  // A phone cannot play this, so it is told before it downloads the art, and shown a picture of the place.
+  if (touchOnly()) {
+    screens.elsewhere('art/still.webp');
+    return;
+  }
+  try {
+    await library.load('art/', (done, total) => screens.progress(done / total));
+  } catch (error) {
+    console.error(error);
+    screens.loading('The art for this level did not finish loading. Check your connection and reload the page.');
+    return;
+  }
+  screens.loading('Growing the valley… The first time can take half a minute.');
   // Let the message paint before the heavy work starts.
   await new Promise((done) => setTimeout(done, 40));
   try {
-    (window as unknown as { __fps?: App }).__fps = new App();
+    const app = new App();
+    await app.start();
+    (window as unknown as { __fps?: App }).__fps = app;
   } catch (error) {
     console.error(error);
     screens.loading('This needs WebGL 2, which this browser or graphics card did not provide. Try another browser, or turn on hardware acceleration.');

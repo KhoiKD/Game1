@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { BOUNDS, beyondFloor, centreX, trailX, type Valley } from '../rules/valley';
 import { fbm2, hash2, noise2, smoothstep } from '../rules/noise';
-import { DETAIL_GLSL, HAZE, detailTexture, sharedTime, trackDetail } from './materials';
-import type { Detail } from './quality';
+import { LAYER } from './library';
+import { sharedTime } from './materials';
+import { LEAF_LIGHT, SURFACE_GLSL, surfaceUniforms } from './surfaces';
+import { DRESSED_Z, type Detail } from './quality';
 
 /** How green a spot is: 0 on the trail, cliffs, and scorched ground; 1 in open meadow. */
 export function lushness(x: number, z: number): number {
@@ -13,7 +15,7 @@ export function lushness(x: number, z: number): number {
   return trail * (0.3 + 0.7 * patch) * (1 - smoothstep(0.5, 5, beyond)) * (1 - scorched);
 }
 
-/** The valley floor and cliffs: one mesh, coloured by slope, trail, and scorching. */
+/** The valley floor: photographed moss, leaf litter, trail, and rock, blended by height so stones show through the soil. */
 export function createGround(valley: Valley): THREE.Mesh {
   const { ground } = valley;
   const { nx, nz, data } = ground;
@@ -24,9 +26,12 @@ export function createGround(valley: Valley): THREE.Mesh {
       const k = j * nx + i;
       const x = BOUNDS.x0 + i;
       const z = BOUNDS.z0 + j;
-      positions.set([x, data[k]!, z], k * 3);
+      // Behind the scanned cliffs the bare slope drops out of sight; what the player stands on is untouched.
+      const out = beyondFloor(x, z);
+      const sunk = z > DRESSED_Z ? smoothstep(2.4, 6, out) * (1 - smoothstep(12, 14, out)) * 13 + smoothstep(16, 18, out) * (1 - smoothstep(27, 31, out)) * 9 : 0;
+      positions.set([x, data[k]! - sunk, z], k * 3);
       const scorched = smoothstep(-238, -264, z + (noise2(x * 0.2, z * 0.2) - 0.5) * 16);
-      const trail = 1 - smoothstep(1.2, 4, Math.abs(x - trailX(z)) + (noise2(x * 0.5, z * 0.5) - 0.5) * 2.4);
+      const trail = 1 - smoothstep(1.0, 3.6, Math.abs(x - trailX(z)) + (noise2(x * 0.5, z * 0.5) - 0.5) * 2.4);
       mix.set([lushness(x, z), scorched, trail * (beyondFloor(x, z) < 2 ? 1 : 0)], k * 3);
     }
   }
@@ -47,7 +52,7 @@ export function createGround(valley: Valley): THREE.Mesh {
 
   const material = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { uDetail: { value: detailTexture() }, uTime: sharedTime });
+    Object.assign(shader.uniforms, surfaceUniforms());
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 mixer;\nvarying vec3 vMixer;\nvarying vec3 vWorld;\nvarying vec3 vUp;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMixer = mixer;\nvWorld = position;\nvUp = normal;');
@@ -57,88 +62,81 @@ varying vec3 vMixer;
 varying vec3 vWorld;
 varying vec3 vUp;
 uniform float uTime;
-float gRough;
-float gHeight;
-vec3 gGlow;
-${DETAIL_GLSL}`)
+float gRough = 1.0;
+float gShade = 1.0;
+vec3 gGlow = vec3(0.0);
+vec3 gNormal;
+${SURFACE_GLSL}
+struct Cover { vec4 c; vec3 tilt; vec2 ra; };
+// Two turned, differently sized readings of one layer, mixed in patches so the eye finds no repeat.
+Cover cover(float layer, float scale, float patches) {
+  Cover o; o.tilt = vec3(0.0); o.ra = vec2(0.0);
+  vec2 a = vWorld.xz * scale;
+  vec2 b = mat2(0.79, 0.61, -0.61, 0.79) * vWorld.xz * scale * 0.61 + 3.7;
+  float m = smoothstep(0.42, 0.58, patches);
+  o.c = vec4(0.0);
+  vec2 ax = dFdx(a), ay = dFdy(a), bx = dFdx(b), by = dFdy(b);
+  if (m < 0.98) o.c += surfTop(layer, a, ax, ay, o.tilt, o.ra, 1.0 - m);
+  if (m > 0.02) {
+    vec3 t = vec3(0.0);
+    o.c += surfTop(layer, b, bx, by, t, o.ra, m);
+    o.tilt.xz += vec2(t.x * 0.79 + t.z * 0.61, -t.x * 0.61 + t.z * 0.79);
+  }
+  return o;
+}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
   vec3 n = normalize(vUp);
-  vec3 big = detailAt(vWorld * 0.021, n);
-  vec3 med = detailAt(vWorld * 0.13, n);
-  vec3 fine = detailAt(vWorld * 0.7, n);
-  // Rock: layered bands, lichen in the hollows.
-  float layer = texture2D(uDetail, vec2(vWorld.y * 0.06 + big.r * 0.16, 0.3)).r;
-  float thin = texture2D(uDetail, vec2(vWorld.y * 0.31 + big.r * 0.7 + med.r * 0.1, 0.7)).r;
-  // Upright clefts, wandering with the big noise.
-  vec3 cleftTex = detailAt(vec3(vWorld.x * 0.075, vWorld.y * 0.014, vWorld.z * 0.075), normalize(vec3(n.x, 0.0, n.z) + 0.001));
-  float cleft = smoothstep(0.075, 0.0, abs(cleftTex.r - 0.5 + (med.r - 0.5) * 0.12));
-  vec3 rock = mix(vec3(0.085, 0.088, 0.09), vec3(0.34, 0.295, 0.235), smoothstep(0.34, 0.66, layer * 0.62 + thin * 0.3 + med.r * 0.16));
-  rock *= 0.5 + fine.g * 0.6 + med.b * 0.4;
-  rock *= 1.0 - cleft * 0.62;
-  rock = mix(rock, vec3(0.09, 0.14, 0.055), smoothstep(0.52, 0.72, big.r + med.r * 0.25 - 0.05) * 0.65);
-  // Ground cover.
-  vec3 grass = mix(vec3(0.045, 0.09, 0.02), vec3(0.13, 0.17, 0.035), smoothstep(0.35, 0.68, med.r)) * (0.65 + fine.g * 0.75);
-  vec3 dirt = mix(vec3(0.115, 0.08, 0.05), vec3(0.24, 0.185, 0.125), fine.r * 0.6 + med.r * 0.45) * (0.72 + fine.g * 0.55);
-  vec3 ash = mix(vec3(0.008, 0.007, 0.008), vec3(0.05, 0.042, 0.04), med.r * 0.8 + fine.g * 0.3 - 0.1);
-  float slope = smoothstep(0.86, 0.66, n.y + (med.r - 0.5) * 0.22);
-  float green = clamp(vMixer.x * 1.5 + (med.r - 0.5) * 0.9, 0.0, 1.0);
-  vec3 floorColor = mix(dirt, grass, green);
-  floorColor = mix(floorColor, ash, vMixer.y);
-  vec3 cliff = mix(rock, rock * vec3(0.5, 0.42, 0.42), vMixer.y);
-  cliff = mix(cliff, grass * 1.1, smoothstep(0.78, 0.93, n.y) * (1.0 - vMixer.y) * 0.85);
-  diffuseColor.rgb = mix(floorColor, cliff, slope);
-  gRough = mix(0.96, 0.82, slope) - vMixer.z * 0.05;
-  gHeight = med.r * mix(0.05, 0.42, slope) + fine.g * 0.035 + fine.r * 0.05 + slope * (thin * 0.32 + layer * 0.5 - cleft * 0.5);
-  // Cracks in the scorched ground still burn.
-  float crack = abs(texture2D(uDetail, vWorld.xz * 0.032).r - 0.5 + (med.r - 0.5) * 0.09);
+  float big = texture2D(uDetail, vWorld.xz * 0.017).r;
+  float med = texture2D(uDetail, vWorld.xz * 0.09).r;
+  float slope = smoothstep(0.84, 0.66, n.y + (med - 0.5) * 0.2);
+  float trail = clamp(vMixer.z + (med - 0.5) * 0.6 * step(0.05, vMixer.z), 0.0, 1.0);
+  float green = clamp(vMixer.x * 1.35 + (med - 0.5) * 1.1, 0.0, 1.0) * (1.0 - trail);
+  vec4 w = vec4(green, (1.0 - green) * (1.0 - trail) * 0.85, trail, 0.0) * (1.0 - slope);
+  w.w = slope;
+  Cover moss, mud, path; vec4 rock = vec4(0.0); vec3 rockTilt = vec3(0.0); vec2 rockRa = vec2(0.0);
+  moss.c = mud.c = path.c = vec4(0.0); moss.tilt = mud.tilt = path.tilt = vec3(0.0); moss.ra = mud.ra = path.ra = vec2(0.0);
+  if (w.x > 0.01) moss = cover(${LAYER.moss}.0, 0.4, big);
+  if (w.y > 0.01) mud = cover(${LAYER.mud}.0, 0.42, med);
+  if (w.z > 0.01) path = cover(${LAYER.trail}.0, 0.34, big);
+  if (w.w > 0.01) rock = surfBox(${LAYER.cliff}.0, vWorld * 0.2, n, rockTilt, rockRa);
+  // The tallest grains win where two covers meet.
+  vec4 h = vec4(moss.c.a, mud.c.a * 0.9, path.c.a, rock.a + 0.1) * step(0.01, w) * 0.9 + w * 1.5;
+  float top = max(max(h.x, h.y), max(h.z, h.w)) - 0.22;
+  vec4 b = max(h - top, 0.0) * step(0.01, w);
+  b /= b.x + b.y + b.z + b.w + 1e-5;
+  vec3 col = moss.c.rgb * vec3(0.5, 0.56, 0.44) * b.x + mud.c.rgb * vec3(0.72, 0.68, 0.6) * b.y + path.c.rgb * vec3(0.86, 0.8, 0.7) * b.z + rock.rgb * vec3(0.8, 0.78, 0.74) * b.w;
+  vec3 tilt = moss.tilt * b.x + mud.tilt * b.y + path.tilt * b.z + rockTilt * b.w;
+  vec2 ra = moss.ra * b.x + mud.ra * b.y + path.ra * b.z + rockRa * b.w;
+  float high = dot(vec4(moss.c.a, mud.c.a, path.c.a, rock.a), b);
+  col *= mix(vec3(0.72, 0.8, 0.72), vec3(1.2, 1.12, 1.0), smoothstep(0.32, 0.68, big));
+  col *= mix(0.42, 1.25, smoothstep(0.15, 0.8, high));
+  // Damp hollows: darker, smoother, and level where water stands.
+  float damp = smoothstep(0.5, 0.7, texture2D(uDetail, vWorld.xz * 0.031 + 0.37).r) * (1.0 - slope) * (1.0 - green * 0.7);
+  float pool = damp * smoothstep(0.62, 0.3, high);
+  col *= 1.0 - damp * 0.35 - pool * 0.25;
+  gRough = mix(mix(ra.x, ra.x * 0.72, damp), 0.09, pool);
+  tilt *= 1.0 - pool * 0.96;
+  gShade = mix(ra.y, 1.0, pool);
+  // The scorched end of the valley, with cracks that still burn.
+  vec3 ash = col * vec3(0.16, 0.14, 0.14) + 0.004;
+  col = mix(col, ash, vMixer.y);
+  float crack = abs(texture2D(uDetail, vWorld.xz * 0.032).r - 0.5 + (med - 0.5) * 0.09);
   float hot = smoothstep(0.0085, 0.0, crack) * vMixer.y * vMixer.y * (1.0 - slope);
   gGlow = vec3(1.0, 0.22, 0.035) * hot * (1.9 + 0.7 * sin(uTime * 1.6 + vWorld.x * 0.4 + vWorld.z * 0.3));
+  diffuseColor.rgb = col;
+  gNormal = normalize(n + tilt * 1.5);
 }`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
-      .replace('#include <normal_fragment_maps>', 'normal = bumpFrom(gHeight, -vViewPosition, normal, 1.0);')
-      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gGlow;');
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gNormal, 0.0)).xyz);')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gGlow;')
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= gShade;\nreflectedLight.indirectSpecular *= gShade * gShade;');
   };
-  const mesh = new THREE.Mesh(geometry, trackDetail(material));
+  const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
   mesh.castShadow = false;
   mesh.frustumCulled = false;
   return mesh;
-}
-
-/** Jagged ranges beyond the cliffs, each paler than the one in front. */
-export function createRanges(): THREE.Group {
-  const group = new THREE.Group();
-  const middle = (BOUNDS.z0 + BOUNDS.z1) / 2;
-  for (const [i, spec] of [{ r: 330, h: 95, tone: 0x4f7f80, seed: 3 }, { r: 480, h: 165, tone: 0x7aa5a3, seed: 17 }].entries()) {
-    const sides = 180;
-    const positions: number[] = [];
-    const index: number[] = [];
-    for (let s = 0; s <= sides; s++) {
-      const a = (s / sides) * Math.PI * 2;
-      const c = Math.cos(a);
-      const v = Math.sin(a);
-      const peak = Math.abs(fbm2(c * 5 + spec.seed, v * 5 + spec.seed, 5) - 0.5) * 2.4;
-      const h = spec.h * (0.25 + (1 - Math.min(1, peak)) * 0.55 + fbm2(c * 14 + 5, v * 14, 3) * 0.3);
-      positions.push(c * spec.r, -30, v * spec.r * 1.15, c * spec.r * 1.12, h, v * spec.r * 1.28);
-      if (s < sides) index.push(s * 2, s * 2 + 1, s * 2 + 2, s * 2 + 2, s * 2 + 1, s * 2 + 3);
-    }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setIndex(index);
-    const top = new THREE.Color(spec.tone);
-    const material = new THREE.ShaderMaterial({
-      side: THREE.DoubleSide,
-      uniforms: { uTop: { value: top }, uLow: { value: HAZE.clone().multiplyScalar(0.98) }, uHeight: { value: spec.h } },
-      vertexShader: 'varying float vY; void main() { vY = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'varying float vY; uniform vec3 uTop; uniform vec3 uLow; uniform float uHeight; void main() { gl_FragColor = vec4(mix(uLow, uTop, smoothstep(0.0, uHeight * 0.85, vY) * 0.8), 1.0); }',
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(0, 0, middle);
-    mesh.renderOrder = -5 + i * -1;
-    group.add(mesh);
-  }
-  return group;
 }
 
 /** Grass that follows the camera: one patch of blades, wrapped around the player and shaped by the ground. */
@@ -168,28 +166,30 @@ export class Grass {
     texture.needsUpdate = true;
 
     const blade = new THREE.BufferGeometry();
-    // Three blades per tuft, each a bent strip.
+    // Four blades per tuft, each a bent strip.
     const p: number[] = [];
+    const blades: number[] = [];
     const idx: number[] = [];
-    for (let b = 0; b < 3; b++) {
+    for (let b = 0; b < 4; b++) {
       const a = b * 2.2 + 0.4;
-      const lean = 0.16 + b * 0.09;
-      const w = 0.028;
+      const lean = 0.2 + b * 0.13;
+      const w = 0.0115;
       const h = 1 - b * 0.18;
       const c = Math.cos(a);
       const s = Math.sin(a);
-      const ox = Math.cos(b * 2.1) * 0.07;
-      const oz = Math.sin(b * 2.1) * 0.07;
+      const ox = Math.cos(b * 1.7) * 0.1;
+      const oz = Math.sin(b * 1.7) * 0.1;
       const base = p.length / 3;
-      for (const [t, width] of [[0, 1], [0.45, 0.85], [0.78, 0.5]] as const) {
+      for (const [t, width] of [[0, 1], [0.52, 0.8]] as const) {
         const bend = lean * t * t;
         p.push(ox + c * w * width - s * bend, h * t, oz + s * w * width + c * bend, ox - c * w * width - s * bend, h * t, oz - s * w * width + c * bend);
       }
-      p.push(ox - s * lean, h, oz + c * lean);
-      idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3, base + 2, base + 3, base + 4, base + 4, base + 3, base + 5, base + 4, base + 5, base + 6);
+      p.push(ox - s * lean, h * 0.97, oz + c * lean);
+      for (let v = 0; v < 5; v++) blades.push(-s, 0.35, c);
+      idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3, base + 2, base + 3, base + 4);
     }
     blade.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
-    blade.setAttribute('normal', new THREE.Float32BufferAttribute(p.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    blade.setAttribute('normal', new THREE.Float32BufferAttribute(blades, 3));
     blade.setIndex(idx);
 
     const count = detail.grass;
@@ -198,7 +198,7 @@ export class Grass {
     blade.setAttribute('spot', new THREE.InstancedBufferAttribute(offsets, 4));
 
     this.uniforms = { uMap: { value: texture }, uTime: sharedTime, uEye: { value: new THREE.Vector3() } };
-    const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.72, metalness: 0 });
+    const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.5, metalness: 0 });
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
       shader.vertexShader = shader.vertexShader
@@ -218,14 +218,14 @@ vec4 mapAt(vec2 w) {
   return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }`)
         .replace('#include <begin_vertex>', `
-const float SIZE = ${Grass.SIZE}.0;
+float SIZE = gl_InstanceID % 5 < 2 ? 24.0 : ${Grass.SIZE}.0; // Two carpets: a thick one underfoot, a thin one to the middle distance.
 vec2 home = spot.xy * SIZE;
 vec2 ground2 = home + floor((uEye.xz - home) / SIZE + 0.5) * SIZE;
 vec4 m = mapAt(ground2);
 float away = distance(ground2, uEye.xz);
 float fade = 1.0 - smoothstep(SIZE * 0.34, SIZE * 0.5, away);
 float keep = smoothstep(spot.z * 0.85, spot.z * 0.85 + 0.25, m.y) * fade;
-float tall = (0.28 + spot.w * 0.42) * (0.55 + m.y * 0.6) * keep;
+float tall = (0.2 + spot.w * spot.w * 0.5) * (0.5 + m.y * 0.65) * keep;
 float turn = spot.w * 40.0;
 vec3 transformed = position;
 transformed.xz = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * transformed.xz * (1.0 + away * 0.022);
@@ -238,12 +238,17 @@ transformed.xz *= min(1.0, keep * 3.0);
 transformed += vec3(ground2.x, m.x - 0.03, ground2.y);
 vBlade = vec3(position.y, spot.w, m.y);`);
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vBlade;')
+        .replace('#include <common>', '#include <common>\nvarying vec3 vBlade;\nfloat gThin = 0.75;\n#define LEAF_TINT vec3(1.05, 1.35, 0.45)')
         .replace('#include <color_fragment>', `#include <color_fragment>
-vec3 low = vec3(0.022, 0.05, 0.012);
-vec3 tip = mix(vec3(0.15, 0.23, 0.045), vec3(0.34, 0.3, 0.085), smoothstep(0.55, 1.0, vBlade.y));
-diffuseColor.rgb = mix(low, tip, vBlade.x * vBlade.x * 0.75 + vBlade.x * 0.25);`)
-        .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);');
+vec3 low = vec3(0.012, 0.024, 0.007);
+vec3 tip = mix(vec3(0.03, 0.074, 0.024), vec3(0.092, 0.108, 0.045), smoothstep(0.55, 1.0, vBlade.y));
+diffuseColor.rgb = mix(low, tip, smoothstep(0.0, 0.85, vBlade.x));
+roughnessFactorBase = mix(0.9, 0.42, vBlade.x);`)
+        .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse, opacity );\nfloat roughnessFactorBase = 0.6;')
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughnessFactorBase;')
+        .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(mix(normal, (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz, 0.72));')
+        .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${LEAF_LIGHT}`)
+        .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.25, 1.0, vBlade.x);\nreflectedLight.indirectSpecular *= vBlade.x * 0.6;');
     };
     this.mesh = new THREE.InstancedMesh(blade, material, Math.max(1, count));
     const identity = new THREE.Matrix4();

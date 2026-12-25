@@ -474,7 +474,7 @@ export class Hud {
     }
     ctx.restore();
     if (reloading > 0) this.text('Reloading', x, y + 58 * u, 15 * u, SOFT, 'center', WORDS);
-    else if (game.weaponState.ammo <= Math.ceil(weapon.magazine * 0.2)) this.text('R to reload', x, y + 58 * u, 15 * u, GOLD, 'center', WORDS);
+    else if (!game.foes.some((foe) => foe.weakened) && game.weaponState.ammo <= Math.ceil(weapon.magazine * 0.2)) this.text('R to reload', x, y + 58 * u, 15 * u, GOLD, 'center', WORDS);
   }
 
   // ---- panels --------------------------------------------------------------

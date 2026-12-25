@@ -5,11 +5,18 @@ import type { WeaponElement } from '../../../src/data/weaponData';
 import type { FpsBus } from '../game/events';
 import type { Flying, Game, Pod } from '../game/game';
 import type { Vec3 } from '../rules/collision';
+import type { Foe } from '../game/foe';
+import { buildCarbine } from './carbine';
+import { Chips, Dust, Marks } from './debris';
 import { buildGun } from './guns';
+import { LAYER, library } from './library';
 import { glowTexture, sculptMaterial, sharedTime } from './materials';
+import { vineGeometry } from './ruins';
 import { Sculpt } from './sculpt';
+import { layerMaterial } from './surfaces';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-const PARTICLES = 900;
+const PARTICLES = 1400;
 const SHOTS = 160;
 const Y = new THREE.Vector3(0, 1, 0);
 
@@ -94,13 +101,18 @@ const waveMaterial = (flat: boolean): THREE.ShaderMaterial => new THREE.ShaderMa
   vertexShader: 'varying vec3 vN; varying vec3 vV; varying vec2 vP; void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = -mv.xyz; vP = position.xz; gl_Position = projectionMatrix * mv; }',
   fragmentShader: flat
     ? 'uniform vec3 uColor; uniform float uAge; varying vec2 vP; void main() { float r = length(vP); float edge = smoothstep(0.72, 0.97, r) * (1.0 - smoothstep(0.97, 1.0, r)); float streak = 0.7 + 0.3 * sin(atan(vP.y, vP.x) * 40.0); gl_FragColor = vec4(uColor * (edge * 2.4 * streak + 0.06 * r), 1.0) * (1.0 - uAge * uAge); }'
-    : 'uniform vec3 uColor; uniform float uAge; varying vec3 vN; varying vec3 vV; void main() { float f = pow(max(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0), 2.2); gl_FragColor = vec4(uColor * (f * 1.9 + (1.0 - uAge) * 0.5), 1.0) * pow(1.0 - uAge, 1.4); }',
+    : 'uniform vec3 uColor; uniform float uAge; varying vec3 vN; varying vec3 vV; void main() { float f = pow(max(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0), 2.2); gl_FragColor = vec4(uColor * (f * 1.1 + (1.0 - uAge) * 0.05), 1.0) * pow(1.0 - uAge, 1.4); }',
 });
 
 /** Everything short-lived or floating: shots, sparks, blasts, beams, loot, and checkpoints. */
 export class Effects {
   readonly group = new THREE.Group();
   private readonly particles = new Particles();
+  private readonly dust = new Dust();
+  private readonly chips: Chips;
+  private readonly scars = new Marks();
+  /** Motes of a bound creature on their way to the player's hand. */
+  private wisps: { from: THREE.Vector3; side: THREE.Vector3; age: number; span: number; color: THREE.Color }[] = [];
   private readonly shots: THREE.InstancedMesh;
   private readonly balls: Brief[] = [];
   private readonly waves: Brief[] = [];
@@ -124,7 +136,8 @@ export class Effects {
     }), SHOTS);
     this.shots.frustumCulled = false;
     this.shots.setColorAt(0, new THREE.Color());
-    this.group.add(this.particles.points, this.shots);
+    this.chips = new Chips((x, y, z) => this.game.valley.world.groundAt(x, z, y, 0.02, 0));
+    this.group.add(this.particles.points, this.shots, this.dust.mesh, this.chips.mesh, this.scars.mesh);
     const brief = (geometry: THREE.BufferGeometry, flat: boolean, list: Brief[], count: number): void => {
       for (let i = 0; i < count; i++) {
         const mesh = new THREE.Mesh(geometry, waveMaterial(flat));
@@ -171,7 +184,7 @@ export class Effects {
     for (const cache of this.game.valley.caches) {
       const baseWeapon = this.game.cacheWeapon(cache.weapon);
       const group = new THREE.Group();
-      const gun = buildGun(baseWeapon.archetype, baseWeapon.element).group;
+      const gun = baseWeapon.archetype === 'pulse-rifle' && library.sculpts.has('carbine') ? buildCarbine(cache.weapon, baseWeapon.element, null).group : buildGun(baseWeapon.archetype, baseWeapon.element).group;
       gun.scale.setScalar(1.5);
       gun.rotation.z = 0.35;
       group.add(gun, column(RARITY_COLOR[baseWeapon.rarity], 5, 0.16));
@@ -184,21 +197,24 @@ export class Effects {
   }
 
   private buildBeacons(): void {
+    const claw = layerMaterial({ layer: LAYER.bark, wrapped: true, tint: 0xa89684, moss: 0.6, normal: 1.5 });
     for (const point of this.game.valley.checkpoints) {
       const group = new THREE.Group();
-      const s = new Sculpt();
-      for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * Math.PI * 2;
-        const c = Math.cos(a);
-        const v = Math.sin(a);
-        s.loft([{ at: [c * 0.75, -0.3, v * 0.75], r: 0.12 }, { at: [c * 0.72, 0.5, v * 0.72], r: 0.085 }, { at: [c * 0.4, 1.25, v * 0.4], r: 0.055 }, { at: [c * 0.2, 1.7, v * 0.2], r: 0.012 }], { color: 0x5d574a, rough: 0.7 }, {}, 7);
+      const claws: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const turn = (r: number, up: number, twist: number): THREE.Vector3 => new THREE.Vector3(Math.cos(a + twist) * r, up, Math.sin(a + twist) * r);
+        claws.push(vineGeometry({ points: [turn(1.15, -0.3, -0.3), turn(0.86, 0.12, 0), turn(0.74, 0.7, 0.25), turn(0.44, 1.35, 0.7), turn(0.14, 1.95, 1.3)], radius: (t) => 0.15 * (1 - t * 0.93), sides: 12, steps: 36, gnarl: 0.24, seed: i }));
       }
-      s.ring(0.86, 0.05, { color: 0x58ffa0, glow: 1.4 }, { at: [0, 0.05, 0], rot: [Math.PI / 2, 0, 0] }, 36);
+      const lip = new Sculpt().ring(0.86, 0.022, { color: 0x58ffa0, glow: 1.6 }, { at: [0, 0.07, 0], rot: [Math.PI / 2, 0, 0] }, 48).mesh(sculptMaterial({ rim: 0 }));
+      lip.castShadow = false;
+      const wood = new THREE.Mesh(mergeGeometries(claws), claw);
+      wood.castShadow = wood.receiveShadow = true;
       const core = new Sculpt().add(new THREE.OctahedronGeometry(0.2), { color: 0x7dffb6, glow: 3, rough: 0.2 }).mesh(sculptMaterial({ rim: 0 }));
       core.position.y = 1.15;
       core.castShadow = false;
-      const beam = column(0x58ffa0, 16, 0.3);
-      group.add(s.mesh(sculptMaterial({ rim: 0.05 })), core, beam);
+      const beam = column(0x58ffa0, 16, 0.22);
+      group.add(wood, lip, core, beam);
       group.position.set(point.x - 2.6, this.game.valley.world.groundAt(point.x - 2.6, point.z, 100, 0.3, 0), point.z);
       this.group.add(group);
       this.beacons.push({ group, order: point.order, column: beam, core });
@@ -207,21 +223,42 @@ export class Effects {
 
   private listen(events: FpsBus): void {
     const p = this.particles;
+    const chitin = new THREE.Color(0.32, 0.22, 0.16);
+    const rubble = new THREE.Color(1, 1, 1);
+    events.on('shot', (e) => {
+      if (e.archetype === 'melee-burst' || e.archetype === 'beam') return;
+      this.flash({ x: this.muzzle.x, y: this.muzzle.y - 0.4, z: this.muzzle.z }, tone(e.element, 1), 9, 0.07);
+      this.heat += 1;
+      if (this.heat > 5) this.dust.puff(this.muzzle, 1, { size: 0.03, grow: 5, life: 0.8, speed: 0.25, tint: [0.45, 0.45, 0.45], thick: 0.12, rise: 0.35 });
+    });
     events.on('hit', (e) => {
       if (!e.direct) return;
-      p.burst(e, e.crit ? 14 : 6, tone(e.element, e.crit ? 3 : 1.6), { speed: e.crit ? 7 : 4.5, size: e.crit ? 0.13 : 0.09, life: 0.34 });
+      const eye = this.game.eye;
+      const d = Math.hypot(eye.x - e.x, eye.y - e.y, eye.z - e.z) || 1;
+      const back = { x: (eye.x - e.x) / d, y: (eye.y - e.y) / d + 0.35, z: (eye.z - e.z) / d };
+      p.burst(e, e.crit ? 18 : 8, tone(e.element, e.crit ? 4 : 2.2), { speed: e.crit ? 7.5 : 5, size: e.crit ? 0.07 : 0.045, life: 0.36, toward: back, spread: 0.9 });
+      this.chips.fling(e, e.crit ? 7 : 3, back, e.crit ? 5.5 : 3.6, 0.28, chitin);
+      this.dust.puff(e, e.crit ? 3 : 1, { size: 0.12, grow: 2.6, life: 0.5, speed: 1.1, toward: back, tint: [0.3, 0.26, 0.18], thick: 0.42 });
     });
     events.on('impact', (e) => {
       const n = { x: e.nx, y: e.ny, z: e.nz };
       if (e.archetype === 'melee-burst') return;
-      p.burst(e, e.archetype === 'beam' ? 2 : 7, tone(e.element, 1.6), { speed: 4, size: 0.06, life: 0.3, toward: n, spread: 0.7 });
-      p.burst(e, e.archetype === 'beam' ? 0 : 3, new THREE.Color(0.16, 0.15, 0.13), { speed: 1.2, size: 0.4, life: 0.8, fall: -0.6, toward: n, spread: 0.5 });
+      if (e.archetype === 'beam') {
+        p.burst(e, 2, tone(e.element, 1.6), { speed: 4, size: 0.05, life: 0.3, toward: n, spread: 0.7 });
+        return;
+      }
+      p.burst(e, 9, tone(e.element, 3.2), { speed: 5.5, size: 0.035, life: 0.32, toward: n, spread: 0.7 });
+      this.dust.puff(e, 4, { size: 0.13, grow: 4.2, life: 1.0, speed: 1.7, toward: n, spread: 0.45, tint: e.ny > 0.75 ? [0.25, 0.19, 0.12] : [0.36, 0.31, 0.25], thick: 0.5 });
+      this.chips.fling(e, 4, n, 3.4, 0.24, rubble);
+      this.scars.add(e, n, 0.24 + Math.random() * 0.12, tone(e.element, 1.4));
     });
     events.on('explosion', (e) => {
       this.play(this.balls, e, tone(e.element, 1.6), 0.3, e.radius, 0.42);
       this.play(this.waves, { ...e, y: e.y + 0.1 }, tone(e.element, 1.2), 0.5, e.radius * 1.5, 0.5);
-      p.burst(e, 34, tone(e.element, 2.6), { speed: 13, size: 0.17, life: 0.65 });
-      p.burst(e, 12, new THREE.Color(0.22, 0.18, 0.15), { speed: 3.4, size: 1.1, life: 1.2, fall: -1 });
+      p.burst(e, 44, tone(e.element, 3.2), { speed: 13, size: 0.1, life: 0.7 });
+      this.dust.puff(e, 16, { size: 0.7, grow: 2.6, life: 1.7, speed: 3.6, spread: 1.1, thick: 0.7 });
+      this.chips.fling(e, 26, { x: 0, y: 1, z: 0 }, 8, 0.55, rubble);
+      this.scars.add(e, { x: 0, y: 1, z: 0 }, e.radius * 0.9, tone(e.element, 1));
       this.flash(e, tone(e.element), 60, 0.3);
     });
     events.on('beam', (e) => this.beam(this.muzzle, e.to, tone(e.element, 3.4), 0.022, 0.06));
@@ -231,20 +268,32 @@ export class Effects {
     events.on('telegraph', (e) => p.burst({ ...e, y: e.y + (e.boss ? 1.4 : 0.6) }, e.boss ? 20 : 8, new THREE.Color(3, 2.6, 1.3), { speed: e.boss ? 5 : 2.4, size: 0.14, life: 0.45, fall: 0 }));
     events.on('emerge', (e) => {
       p.burst({ ...e, y: e.y + 0.2 }, 22, tone(e.element, 1.8), { speed: 6, size: 0.14, life: 0.7, toward: { x: 0, y: 0.8, z: 0 } });
-      p.burst({ ...e, y: e.y + 0.3 }, 10, new THREE.Color(0.2, 0.15, 0.1), { speed: 3, size: 0.9, life: 1, fall: 0 });
+      this.dust.puff({ ...e, y: e.y + 0.2 }, 14, { size: 0.45, grow: 2.4, life: 1.5, speed: 2.6, spread: 1, thick: 0.65, tint: [0.27, 0.2, 0.13] });
+      this.chips.fling({ ...e, y: e.y + 0.1 }, 16, { x: 0, y: 1.2, z: 0 }, 5.5, 0.5, rubble);
     });
     events.on('weakened', (e) => {
       this.play(this.balls, e, new THREE.Color(0.8, 2, 1.3), 0.3, e.boss ? 6 : 2.2, 0.5);
       p.burst(e, e.boss ? 50 : 18, new THREE.Color(1, 2.4, 1.6), { speed: 4, size: 0.14, life: 0.9, fall: -1.5 });
     });
     events.on('captured', (e) => {
-      this.play(this.balls, e, tone(e.element, 1.8), e.boss ? 5 : 2, 0.1, 0.45);
-      p.burst(e, e.boss ? 120 : 46, tone(e.element, 2.6), { speed: e.boss ? 11 : 6, size: 0.16, life: 1.1, fall: -3 });
+      this.play(this.balls, e, tone(e.element, 1.2), e.boss ? 5 : 1.7, 0.1, 0.45);
+      p.burst(e, e.boss ? 120 : 26, tone(e.element, 2.6), { speed: e.boss ? 11 : 4, size: 0.08, life: 1.1, fall: -3 });
       this.flash(e, tone(e.element), e.boss ? 120 : 40, 0.6);
     });
     events.on('defeated', (e) => {
-      this.play(this.balls, e, tone(e.element, 1.2), 0.3, e.boss ? 7 : 2.4, 0.5);
-      p.burst(e, e.boss ? 120 : 40, tone(e.element, 1.8), { speed: e.boss ? 13 : 7, size: 0.18, life: 0.9 });
+      if (e.boss) this.play(this.balls, e, tone(e.element, 1.2), 0.3, 7, 0.5);
+      p.burst(e, e.boss ? 120 : 30, tone(e.element, 2.4), { speed: e.boss ? 13 : 5, size: 0.07, life: 0.9 });
+      this.chips.fling(e, 14, { x: 0, y: 0.8, z: 0 }, 4.5, 0.42, chitin);
+      this.dust.puff(e, 8, { size: 0.4, grow: 2.2, life: 1.3, speed: 1.4, spread: 1, thick: 0.5, tint: [0.2, 0.17, 0.14] });
+      this.flash(e, tone(e.element), 26, 0.45);
+    });
+    events.on('land', (e) => {
+      const { body } = this.game;
+      if (e.speed > 7) this.dust.puff({ x: body.x, y: body.y + 0.08, z: body.z }, Math.min(10, Math.round(e.speed * 0.7)), { size: 0.25, grow: 2.4, life: 0.9, speed: 1.5, spread: 1.3, toward: { x: 0, y: 0.1, z: 0 }, thick: 0.4 });
+    });
+    events.on('slide', () => {
+      const { body } = this.game;
+      this.dust.puff({ x: body.x, y: body.y + 0.08, z: body.z }, 8, { size: 0.25, grow: 2.6, life: 0.9, speed: 1.4, spread: 0.9, thick: 0.45 });
     });
     events.on('drop', (e) => p.burst(e, 16, new THREE.Color(RARITY_COLOR[e.rarity]).multiplyScalar(2), { speed: 5, size: 0.12, life: 0.7, toward: { x: 0, y: 1, z: 0 } }));
     events.on('loot', (e) => p.burst(e, 16, new THREE.Color(RARITY_COLOR[e.rarity]).multiplyScalar(1.6), { speed: 3, size: 0.09, life: 0.5, fall: -3 }));
@@ -300,8 +349,46 @@ export class Effects {
     }
   }
 
+  private heat = 0;
+  private shedClock = 0;
+
+  /** Particles that leave a creature while it burns away or is drawn into the player's hand. */
+  shed(foe: Foe, t: number, dt: number): void {
+    this.shedClock += dt * (foe.fate === 'bound' ? 80 : 110);
+    const { balls } = foe.creature;
+    while (this.shedClock > 1) {
+      this.shedClock -= 1;
+      const ball = balls[Math.floor(Math.random() * balls.length)]!;
+      const at = ball.part.localToWorld(ball.at.clone()).add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(ball.r * foe.scale * 1.7));
+      if (foe.fate === 'bound') {
+        if (this.wisps.length < 90) this.wisps.push({ from: at, side: new THREE.Vector3(Math.random() - 0.5, Math.random() * 0.9, Math.random() - 0.5).multiplyScalar(2.4), age: 0, span: 0.42 + Math.random() * 0.3, color: tone(foe.element, 2.4).lerp(new THREE.Color(0.6, 2.6, 1.5), Math.random()) });
+      } else this.particles.burst(at, 1, tone(foe.element, 2.6 * (1 - t) + 0.5), { speed: 0.9, size: 0.055, life: 1.1, fall: -2.4 });
+    }
+  }
+
+  private flyWisps(dt: number, eye: THREE.Vector3): void {
+    if (this.wisps.length === 0) return;
+    const { facing } = this.game;
+    // The left hand, a little below and beside the eye.
+    const hand = new THREE.Vector3(eye.x + facing.x * 0.55 + facing.z * 0.24, eye.y - 0.34 + facing.y * 0.4, eye.z + facing.z * 0.55 - facing.x * 0.24);
+    const at = new THREE.Vector3();
+    this.wisps = this.wisps.filter((w) => {
+      w.age += dt;
+      const t = Math.min(1, w.age / w.span);
+      const s = t * t * (3 - 2 * t);
+      at.lerpVectors(w.from, hand, s).addScaledVector(w.side, Math.sin(t * Math.PI) * (1 - s * 0.6));
+      this.particles.burst(at, 1, w.color, { speed: 0.12, size: 0.05 * (1.2 - t * 0.7), life: 0.22, fall: 0 });
+      return t < 1;
+    });
+  }
+
   update(dt: number, eye: THREE.Vector3, alpha: number, screenHeight: number): void {
     const { game } = this;
+    this.heat = Math.max(0, this.heat - dt * 5);
+    this.flyWisps(dt, eye);
+    this.dust.update(dt);
+    this.chips.update(dt);
+    this.scars.update(dt);
     this.drawShots(alpha);
     this.trail(dt);
     for (const list of [this.balls, this.waves]) {
@@ -479,7 +566,7 @@ function column(color: number, height: number, width: number): THREE.Mesh<THREE.
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       uniforms: { uColor: { value: new THREE.Color(color) }, uPower: { value: 1 }, uTime: sharedTime },
       vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main() { vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
-      fragmentShader: 'uniform vec3 uColor; uniform float uPower; uniform float uTime; varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main() { float f = pow(abs(dot(vN, vV)), 1.6); float rise = 0.75 + 0.25 * sin(vUv.y * 26.0 - uTime * 5.0); gl_FragColor = vec4(uColor * f * rise * pow(max(1.0 - vUv.y, 0.0), 1.5) * 0.85 * uPower, 1.0); }',
+      fragmentShader: 'uniform vec3 uColor; uniform float uPower; uniform float uTime; varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main() { float d = abs(dot(vN, vV)); float f = pow(d, 14.0) * 0.42 + pow(d, 3.0) * 0.1; float rise = 0.7 + 0.3 * sin(vUv.y * 19.0 - uTime * 3.4 + sin(vUv.x * 12.6) * 1.5); gl_FragColor = vec4(uColor * f * rise * pow(max(1.0 - vUv.y, 0.0), 1.8) * uPower, 1.0); }',
     }),
   );
   mesh.position.y = height / 2;
