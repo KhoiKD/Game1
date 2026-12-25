@@ -93,10 +93,16 @@ export class Library {
       this.textures.set(name, t);
       return t;
     };
+    // Some hosts hand out unknown file types only as downloads. A build with VITE_ART_JSON=1 reads models as text instead.
+    const asText = import.meta.env.VITE_ART_JSON === '1';
     const binary = async (file: string): Promise<ArrayBuffer> => {
-      const response = await fetch(base + file);
+      const response = await fetch(base + file + (asText ? '.json' : ''));
       if (!response.ok) throw new Error(`${file}: ${response.status}`);
-      return response.arrayBuffer();
+      if (!asText) return response.arrayBuffer();
+      const text = atob(((await response.json()) as string[]).join(''));
+      const bytes = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+      return bytes.buffer;
     };
     for (const name of sculpts) {
       jobs.push(async () => {
