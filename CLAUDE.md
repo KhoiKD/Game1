@@ -213,15 +213,15 @@ Rules:
 - Single-player only.
 - Mouse-pointer aiming (360°); no 8-direction lock.
 - Checkpoint-based progression; no permadeath. Death rolls back all items, weapon advancements, and captured spirits gained since the last checkpoint.
-- Capture: deplete a creature's health, then press the Capture button within the window to take its spirit; spirits add perks to the player's fighting mechanics.
-- Bosses are capturable and give the largest perks relative to the level of their stage.
-- Spirit slots grow by capturing creatures of the same element (attunement thresholds), not the same species.
+- Capture: deplete a creature's health, then hold the Capture button within the window, without being hit, to take its spirit; spirits add perks to the player's fighting mechanics.
+- Bosses are capturable and give the strongest spirits (a flat 1.35x), limited to one equipped at a time.
+- Spirit slots grow by capturing creatures of the same element (attunement thresholds), not the same species, up to five in total.
 - Spirit growth from a capture scales with the captured creature's rarity and evolution stage.
 - Stat balancing: formula by rarity, evolution stage, and element, driven by `balance.json`.
 - Art: painted modern 2D with parallax depth and light (see Art Direction).
 - Roster: 150 creatures (50 families x 3 stages) based on real fauna/flora.
 
 ## Open Questions (decide early)
-- Attunement thresholds (5, 15, 30) and whether bosses need a special capture condition beyond the shorter window.
+- Attunement thresholds (5, 15, 30), bind times, and Tier 2 and 3 difficulty need playtesting.
 - Whether each creature should get its own unique ability, or keep the five role-based effects.
 - Mobile/touch support (currently out of scope).
