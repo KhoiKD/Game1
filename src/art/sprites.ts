@@ -604,6 +604,7 @@ export function bossArt(familyId: string, element: WeaponElement, warn = false):
 /** Texture keys, shared by the code that draws the art and the entities that use it. */
 export const artKeys = {
   character: (classId: string) => `character-${classId}`,
+  arm: (classId: string) => `arm-${classId}`,
   npc: (npcId: string) => `npc-${npcId}`,
   weapon: (archetype: string, element: WeaponElement) => `weapon-${archetype}-${element}`,
   creature: (familyId: string) => `creature-${familyId}`,

@@ -3,8 +3,6 @@ import {
   ENEMY_ACTIVE_RANGE,
   ENEMY_BULLET_DAMAGE,
   ENEMY_BULLET_LIFETIME_MS,
-  GAME_HEIGHT,
-  GAME_WIDTH,
   MUZZLE_OFFSET,
   PLAYER_IFRAMES_MS,
   PLAYER_MAX_HP,
@@ -87,7 +85,9 @@ import {
 } from '../systems/spirits';
 import { activeStatuses, addBuildup, tickStatus } from '../systems/status';
 import { ELEMENT_COLOR, STATUS_COLOR, css } from '../ui/elementColors';
-import { capitalize } from '../ui/rarity';
+import { Hud, type HudState } from '../ui/hud';
+import { INK, TEXT, drawBar, label } from '../ui/kit';
+import { RARITY_COLOR, capitalize } from '../ui/rarity';
 import { createRng, type Rng } from '../util/rng';
 import type { InventorySceneData } from './InventoryScene';
 import type { SpiritsSceneData } from './SpiritsScene';
@@ -105,9 +105,11 @@ import { FrameProbe, SLOW_FRAME_MS } from '../util/frameProbe';
 const FRAME_PROBE_WARMUP_MS = 2000;
 const FRAME_PROBE_SAMPLE_MS = 2000;
 
+/** How far each weapon jumps back in the hand when fired. Purely visual. */
+const RECOIL_PIXELS: Record<string, number> = { 'spread-gun': 7, launcher: 8, 'charge-cannon': 9, beam: 1, 'melee-burst': -9 };
+
 const FALL_MARGIN = 96; // how far below the map the player may fall before dying
 const PLAYER_HALF_HEIGHT = 32;
-const BOSS_BAR_WIDTH = 520;
 /** How close to the active checkpoint the player must stand to swap spirits. */
 const CHECKPOINT_SWAP_RANGE = 96;
 
@@ -142,10 +144,7 @@ export class LevelScene extends Phaser.Scene {
   private enemies!: Phaser.GameObjects.Group;
   private boss: Boss | null = null;
   private reticle!: Phaser.GameObjects.Image;
-  private hud!: Phaser.GameObjects.Text;
-  private healthPips!: Phaser.GameObjects.Graphics;
-  private bossBar!: Phaser.GameObjects.Graphics;
-  private bossLabel!: Phaser.GameObjects.Text;
+  private hud!: Hud;
   private level!: LevelObjects;
   private run!: RunState;
   private health!: Health;
@@ -161,8 +160,6 @@ export class LevelScene extends Phaser.Scene {
   private tier = 1;
   private classDef: ClassDef | null = null;
   private classReadyAt = 0;
-  private classHud!: Phaser.GameObjects.Text;
-  private classHudText = '';
   /** Leaving mid-stage needs a second Esc before this time. */
   private leaveArmedUntil = 0;
   /** Perks from the equipped spirits, applied to weapons, speed, and health. */
@@ -172,13 +169,9 @@ export class LevelScene extends Phaser.Scene {
   /** Clicks queued by pointer events, so a tap shorter than one frame still counts. */
   private pendingFire = false;
   private pendingAbility = false;
-  private spiritHud!: Phaser.GameObjects.Text;
-  private spiritHudText = '';
   private captureGfx!: Phaser.GameObjects.Graphics;
   private capturePrompt!: Phaser.GameObjects.Text;
   private weaponIndex = 0;
-  private weaponHud!: Phaser.GameObjects.Text;
-  private weaponHudText = '';
   /** Swap and reload presses queued by key events, consumed once per frame. */
   private pendingSwap = 0;
   private pendingReload = false;
@@ -196,7 +189,6 @@ export class LevelScene extends Phaser.Scene {
   private floating!: FloatingText;
   private readonly pickupSprites = new Map<string, Phaser.GameObjects.Image>();
   private readonly checkpointSprites = new Map<string, Phaser.GameObjects.Image>();
-  private toastText?: Phaser.GameObjects.Text;
 
   constructor() {
     super('Level');
@@ -211,11 +203,9 @@ export class LevelScene extends Phaser.Scene {
   create(): void {
     this.classDef = findClass(getSession().profile.classId);
     this.classReadyAt = 0;
-    this.classHudText = '';
     this.leaveArmedUntil = 0;
     this.pickupSprites.clear();
     this.checkpointSprites.clear();
-    this.toastText = undefined;
     this.boss = null;
     this.deathPending = false;
     this.weapons = [];
@@ -227,8 +217,6 @@ export class LevelScene extends Phaser.Scene {
     this.abilityReadyAt = 0;
     this.pendingFire = false;
     this.pendingAbility = false;
-    this.spiritHudText = '';
-    this.weaponHudText = '';
     this.pendingSwap = 0;
     this.pendingReload = false;
     this.rng = createRng(Date.now());
@@ -389,10 +377,9 @@ export class LevelScene extends Phaser.Scene {
     this.checkPickups();
     this.checkLoot();
     for (const npc of this.npcs) npc.tick(time, { x: this.player.x, y: this.player.y });
-    this.refreshBossBar();
+    this.watchBossPhase();
     this.drawCapturePrompts(time);
-    this.refreshSpiritHud(time);
-    this.refreshClassHud(time);
+    this.hud.update(time, this.hudState(time));
     if (this.player.y > this.mapHeightPx + FALL_MARGIN) this.handleDeath();
   }
 
@@ -459,8 +446,7 @@ export class LevelScene extends Phaser.Scene {
       this.health = refill(this.health);
       this.persist();
       this.syncCheckpoints();
-      this.refreshHud();
-      this.toast(banked > 0 ? `Checkpoint reached · ${banked} secured` : 'Checkpoint reached');
+      this.toast(banked > 0 ? `Checkpoint reached: ${banked} secured` : 'Checkpoint reached');
       gameEvents.emit('checkpoint', { x: this.player.x, y: this.player.y });
     }
   }
@@ -473,7 +459,6 @@ export class LevelScene extends Phaser.Scene {
       this.run = collectPickup(this.run, id);
       sprite.setVisible(false);
       gameEvents.emit('pickup', { x: sprite.x, y: sprite.y });
-      this.refreshHud();
     }
   }
 
@@ -698,10 +683,10 @@ export class LevelScene extends Phaser.Scene {
     this.applySpirits(result.collection);
 
     const name = creatureName(ref);
-    const parts = [result.isNew ? `Captured ${name}` : `Captured ${name} · your spirit grew`];
+    const parts = result.isNew ? [`Captured ${name}`] : [`Captured ${name}`, 'your spirit grew'];
     if (result.evolved) parts.push('it evolved');
     for (const element of result.slotsUnlocked) parts.push(`new ${element} slot`);
-    this.toast(parts.join(' · '));
+    this.toast(parts.join(', '), ELEMENT_COLOR[family.elements[0]!]);
     this.floatText(enemy.x, enemy.y - enemy.displayHeight / 2 - 24, 'CAPTURED', css(ELEMENT_COLOR[family.elements[0]!]), 16);
     gameEvents.emit('captured', { x: enemy.x, y: enemy.y, element: family.elements[0]!, boss: enemy === this.boss });
     // A captured creature leaves its spirit instead of loot.
@@ -722,20 +707,25 @@ export class LevelScene extends Phaser.Scene {
     return { enemy: best.enemy, inRange: best.distance <= range };
   }
 
+  /** Health over wounded creatures, and the closing ring around weakened ones. */
   private drawCapturePrompts(time: number): void {
-    this.captureGfx.clear();
+    const g = this.captureGfx.clear();
     for (const child of this.enemies.getChildren()) {
       const enemy = child as Enemy;
-      if (!enemy.active || !enemy.isWeakened) continue;
-      const width = Math.max(36, enemy.displayWidth);
-      const x = enemy.x - width / 2;
-      const y = enemy.y - enemy.displayHeight / 2 - 22;
-      this.captureGfx.fillStyle(0x2a3042).fillRect(x, y, width, 4);
-      this.captureGfx.fillStyle(0xffffff).fillRect(x, y, width * enemy.captureWindowLeft(time), 4);
-      // A ring that closes in as the capture window runs out.
+      if (!enemy.active) continue;
+      if (!enemy.isWeakened) {
+        if (enemy === this.boss || enemy.hpFraction >= 1) continue;
+        const w = Math.max(30, enemy.displayWidth * 0.9);
+        drawBar(g, enemy.x - w / 2, enemy.y - enemy.displayHeight / 2 - 9, w, 3.4, enemy.hpFraction, enemy.element ? ELEMENT_COLOR[enemy.element] : 0xffffff);
+        continue;
+      }
       const left = enemy.captureWindowLeft(time);
-      const radius = Math.max(enemy.displayWidth, enemy.displayHeight) / 2 + 6 + left * 14;
-      this.captureGfx.lineStyle(2, 0xffffff, 0.35 + 0.5 * (1 - left)).strokeCircle(enemy.x, enemy.y, radius);
+      const colour = left < 0.3 ? INK.gold : INK.spirit;
+      const radius = Math.max(enemy.displayWidth, enemy.displayHeight) / 2 + 8;
+      g.fillStyle(colour, 0.1).fillCircle(enemy.x, enemy.y, radius);
+      g.lineStyle(3, INK.deep, 0.55).strokeCircle(enemy.x, enemy.y, radius);
+      g.lineStyle(3, colour, 1).beginPath();
+      g.arc(enemy.x, enemy.y, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.001, Math.min(0.999, left))).strokePath();
     }
     const target = this.captureTarget();
     if (!target || !target.enemy.creature) {
@@ -743,11 +733,9 @@ export class LevelScene extends Phaser.Scene {
       return;
     }
     const { enemy, inRange } = target;
-    this.capturePrompt
-      .setText(inRange ? `F  capture ${creatureName(target.enemy.creature)}` : 'Get closer to capture')
-      .setColor(inRange ? '#ffffff' : '#9aa4bf')
-      .setPosition(enemy.x, enemy.y - enemy.displayHeight / 2 - 38)
-      .setVisible(true);
+    const words = inRange ? `[F] Capture ${creatureName(target.enemy.creature)}` : 'Get closer to capture';
+    if (this.capturePrompt.text !== words) this.capturePrompt.setText(words).setColor(inRange ? TEXT.spirit : TEXT.soft);
+    this.capturePrompt.setPosition(enemy.x, enemy.y - Math.max(enemy.displayWidth, enemy.displayHeight) / 2 - 22).setVisible(true);
   }
 
   // ---- spirits -----------------------------------------------------------
@@ -761,7 +749,6 @@ export class LevelScene extends Phaser.Scene {
       this.persist();
     }
     this.refreshBonuses(false);
-    this.refreshHud();
   }
 
   /** Recomputes what the equipped spirits give and applies it to speed, health, and weapons. */
@@ -775,7 +762,6 @@ export class LevelScene extends Phaser.Scene {
     const ability = activeAbility(this.run.spirits, findFamily, balance);
     const classCooldown = this.classDef?.passive.spiritCooldownMult ?? 1;
     this.ability = ability ? { ...ability, cooldownMs: ability.cooldownMs * classCooldown } : null;
-    this.spiritHudText = '';
     if (!force && JSON.stringify(next) === JSON.stringify(this.bonuses)) return;
     const hpGain = next.maxHpBonus - this.bonuses.maxHpBonus;
     this.bonuses = next;
@@ -870,7 +856,6 @@ export class LevelScene extends Phaser.Scene {
       case 'heal': {
         const amount = Math.max(1, Math.floor(rules.heal.baseHp + ability.stats.vitality * rules.heal.hpPerVitality));
         this.health = { ...this.health, hp: Math.min(this.health.max, this.health.hp + amount) };
-        this.refreshHud();
         flash(this.player.x, this.player.y, 44);
         break;
       }
@@ -907,7 +892,6 @@ export class LevelScene extends Phaser.Scene {
       this.toast(`Level ${after}`);
       this.refreshBonuses(false);
     }
-    this.refreshHud();
   }
 
   /** Shift: the class ability. */
@@ -955,7 +939,7 @@ export class LevelScene extends Phaser.Scene {
     const time = this.time.now;
     if (!this.stageCleared && time > this.leaveArmedUntil) {
       this.leaveArmedUntil = time + 3000;
-      this.toast('Press Esc again to leave for the hub · anything at risk is lost');
+      this.toast('Press Esc again to leave for the hub. Anything at risk is lost.', INK.gold);
       return;
     }
     this.leaveToHub();
@@ -969,36 +953,6 @@ export class LevelScene extends Phaser.Scene {
     saveSession();
     this.input.setDefaultCursor('default');
     this.scene.start('Hub');
-  }
-
-  private refreshClassHud(time: number): void {
-    const progress = levelProgress(this.run.xp, progression);
-    const xp = progress.needed > 0 ? `XP ${progress.into}/${progress.needed}` : 'max level';
-    const power = powerScore(this.run.inventory, progress.level, progression);
-    let text = `Level ${progress.level} · ${xp} · Power ${power} · ${tierRule(this.tier, progression).name}`;
-    if (this.classDef) {
-      const wait = Math.max(0, this.classReadyAt - time);
-      const ready = wait === 0 ? 'ready' : `${(wait / 1000).toFixed(1)}s`;
-      text = `${this.classDef.name} ${text} · ${this.classDef.ability.name} (Shift) ${ready}`;
-    }
-    if (text === this.classHudText) return;
-    this.classHudText = text;
-    this.classHud.setText(text);
-  }
-
-  private refreshSpiritHud(time: number): void {
-    const first = equippedSpirits(this.run.spirits, balance)[0];
-    let text = 'No spirit · weaken a creature, then press F beside it to capture';
-    if (first && this.ability) {
-      const family = getFamily(first.familyId);
-      const wait = Math.max(0, this.abilityReadyAt - time);
-      const ready = wait === 0 ? 'ready' : `${(wait / 1000).toFixed(1)}s`;
-      const count = equippedSpirits(this.run.spirits, balance).length;
-      text = `Spirit ${spiritName(first, family, balance)} Lv ${levelOf(first, balance)}${count > 1 ? ` +${count - 1}` : ''} · ${this.ability.name} (right click) ${ready}`;
-    }
-    if (text === this.spiritHudText) return;
-    this.spiritHudText = text;
-    this.spiritHud.setText(text).setColor(first ? '#e6ebf5' : '#586179');
   }
 
   private defeat(enemy: Enemy, dropLoot = true): void {
@@ -1015,7 +969,6 @@ export class LevelScene extends Phaser.Scene {
       setProfile(markCleared(getSession().profile, this.stageId, this.tier));
       this.persist();
       this.killAll(this.enemyBullets);
-      this.refreshHud();
       this.showStageClear(name);
       gameEvents.emit('stageClear', { x: enemy.x, y: enemy.y });
       gameEvents.emit('music', { track: this.stageId });
@@ -1029,7 +982,6 @@ export class LevelScene extends Phaser.Scene {
     const result = applyDamage(this.health, amount, this.time.now, PLAYER_IFRAMES_MS);
     if (!result.applied) return;
     this.health = result.health;
-    this.refreshHud();
     gameEvents.emit('playerHurt', { x: this.player.x, y: this.player.y, hpLeft: this.health.hp });
     // Deferred to the next update so the physics step finishes before the level resets.
     if (result.dead) this.deathPending = true;
@@ -1054,7 +1006,6 @@ export class LevelScene extends Phaser.Scene {
     const point = this.respawnPoint();
     this.player.respawnAt(point.x, point.y);
     this.cameras.main.centerOn(point.x, point.y);
-    this.refreshHud();
     this.toast(lost > 0 ? `Rolled back ${lost} unsecured pickup${lost === 1 ? '' : 's'}` : 'Back to checkpoint');
   }
 
@@ -1090,7 +1041,7 @@ export class LevelScene extends Phaser.Scene {
       if (!Phaser.Geom.Intersects.RectangleToRectangle(bounds, loot.sprite.getBounds())) continue;
       const next = addItem(this.run.inventory, loot.instance);
       if (!next) {
-        if (!loot.warnedFull) this.toast('Inventory full · press I to discard a weapon');
+        if (!loot.warnedFull) this.toast('Inventory full. Press I to discard a weapon.', INK.gold);
         loot.warnedFull = true;
         continue;
       }
@@ -1098,7 +1049,7 @@ export class LevelScene extends Phaser.Scene {
       gameEvents.emit('lootPickup', { x: loot.sprite.x, y: loot.sprite.y, rarity: loot.instance.rarity });
       this.removeGroundLoot(loot);
       const weapon = resolveWeaponInstance(loot.instance);
-      this.toast(`Picked up ${capitalize(loot.instance.rarity)} ${weapon.name}`);
+      this.toast(`Picked up ${capitalize(loot.instance.rarity)} ${weapon.name}`, RARITY_COLOR[loot.instance.rarity]);
     }
   }
 
@@ -1122,7 +1073,6 @@ export class LevelScene extends Phaser.Scene {
       this.persist();
     }
     this.rebuildLoadout(false);
-    this.refreshHud();
   }
 
   /**
@@ -1143,7 +1093,6 @@ export class LevelScene extends Phaser.Scene {
     });
     const sameWeapon = currentUid === undefined ? -1 : this.weaponUids.indexOf(currentUid);
     this.weaponIndex = sameWeapon !== -1 ? sameWeapon : Math.min(this.weaponIndex, Math.max(0, this.weapons.length - 1));
-    this.weaponHudText = '';
     this.syncWeaponLook();
   }
 
@@ -1164,7 +1113,7 @@ export class LevelScene extends Phaser.Scene {
     if (settings.quality !== 'auto' || settings.autoLowRes || average <= SLOW_FRAME_MS) return;
     applySettings({ ...settings, autoLowRes: true });
     this.applyDetail();
-    this.toast('Lowered detail for smoother play · change it in the pause menu (P)');
+    this.toast('Lowered detail for smoother play. Change it in the pause menu (P).');
   }
 
   private openPause(): void {
@@ -1230,8 +1179,8 @@ export class LevelScene extends Phaser.Scene {
       const aim = aimAngle(origin, target);
       gameEvents.emit('shot', { x: origin.x, y: origin.y, archetype: weapon.archetype, element: step.shots[0]!.element });
       for (const shot of step.shots) this.spawnShot(origin, aim, shot);
+      this.player.kick(RECOIL_PIXELS[weapon.archetype] ?? 3);
     }
-    this.refreshWeaponHud(time);
   }
 
   /** Shows the active weapon in the player's hand. */
@@ -1285,142 +1234,92 @@ export class LevelScene extends Phaser.Scene {
     });
   }
 
-  private refreshWeaponHud(time: number): void {
-    const weapon = this.weapons[this.weaponIndex]!;
-    const state = this.weaponStates[this.weaponIndex]!;
-    let status = `${state.ammo}/${weapon.magazine}`;
-    if (isReloading(state)) status = 'RELOADING';
-    else if (state.chargeStartedAt !== null) {
-      const charge = chargeFraction(state, weapon, time);
-      status += charge >= 1 ? '  CHARGED · release to fire' : `  charging ${Math.round(charge * 100)}%`;
-    }
-    const text = `${this.weaponIndex + 1}/${this.weapons.length}  ${weapon.name} · ${weapon.archetypeLabel} · ${weapon.element}   ${status}`;
-    if (text === this.weaponHudText) return;
-    this.weaponHudText = text;
-    this.weaponHud.setText(text).setColor(isReloading(state) ? '#ffd166' : '#e6ebf5');
-  }
-
   private buildHud(): void {
-    // A dark stroke keeps the HUD readable over bright backdrops.
-    const style = { fontFamily: 'monospace', fontSize: '14px', color: '#b4bdd6', stroke: '#10131c', strokeThickness: 3 };
-    this.add
-      .text(16, 12, 'A/D move · Space jump · Click fire · R reload · Q/E swap · F capture · Right click ability · I bag · C spirits', {
-        ...style,
-        fontSize: '13px',
-      })
-      .setScrollFactor(0)
-      .setDepth(100);
-    this.hud = this.add.text(16, 34, '', style).setScrollFactor(0).setDepth(100);
-    this.add.text(16, 56, 'HP', style).setScrollFactor(0).setDepth(100);
-    this.healthPips = this.add.graphics().setScrollFactor(0).setDepth(100);
-    this.weaponHud = this.add.text(16, 78, '', { ...style, color: '#e6ebf5' }).setScrollFactor(0).setDepth(100);
-    this.spiritHud = this.add.text(16, 100, '', style).setScrollFactor(0).setDepth(100);
-    this.classHud = this.add.text(16, 122, '', style).setScrollFactor(0).setDepth(100);
     this.captureGfx = this.add.graphics().setDepth(5);
-    this.capturePrompt = this.add
-      .text(0, 0, '', { ...style, color: '#ffffff', stroke: '#000000', strokeThickness: 3 })
-      .setOrigin(0.5)
-      .setDepth(51)
-      .setVisible(false);
-    this.bossBar = this.add.graphics().setScrollFactor(0).setDepth(100);
-    this.bossLabel = this.add
-      .text(GAME_WIDTH / 2, GAME_HEIGHT - 46, '', { ...style, color: '#ffffff' })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(100);
-    this.refreshHud();
+    this.capturePrompt = label(this, 0, 0, '', { size: 14, display: true, origin: [0.5, 0.5], edge: true }).setDepth(51).setVisible(false);
+    this.hud = new Hud(this, getSession().profile.classId);
 
     const bossDef = this.level.enemies.find((e) => e.boss);
     if (bossDef && isDefeated(this.run, bossDef.id)) this.showStageClear(getBossStats(bossDef.kind).name);
-  }
-
-  private refreshHud(): void {
-    const pickups = unsecuredCount(this.run);
-    const weapons = unsecuredWeaponCount(this.run);
-    const spirits = unsecuredSpiritCount(this.run);
-    const plural = (count: number, word: string): string => (count > 0 ? `${count} ${word}${count === 1 ? '' : 's'}` : '');
-    const atRisk =
-      [plural(pickups, 'pickup'), plural(weapons, 'weapon'), plural(spirits, 'spirit')].filter(Boolean).join(', ') || 'nothing';
-    this.hud
-      .setText(
-        `Secured ${securedCount(this.run)}  ·  At risk: ${atRisk}  ·  Bag ${this.run.inventory.items.length}/${INVENTORY_CAPACITY}  ·  Checkpoint: ${this.run.checkpointId ?? 'start'}`,
-      )
-      .setColor(pickups + weapons + spirits > 0 ? '#ffd166' : '#9aa4bf');
-
-    this.healthPips.clear();
-    for (let i = 0; i < this.health.max; i++) {
-      this.healthPips.fillStyle(i < this.health.hp ? 0xef476f : 0x2a3042).fillRect(44 + i * 20, 59, 16, 10);
+    else {
+      const stage = getStage(this.stageId);
+      this.hud.introduce(stage.name, tierRule(this.tier, progression).name, stage.blurb);
     }
   }
 
-  private refreshBossBar(): void {
-    this.bossBar.clear();
+  /** What the HUD shows this frame. */
+  private hudState(time: number): HudState {
+    const progress = levelProgress(this.run.xp, progression);
+    const weapon = this.weapons[this.weaponIndex];
+    const state = this.weaponStates[this.weaponIndex];
+    const reloading = weapon && state && state.reloadDoneAt !== null;
+    const first = equippedSpirits(this.run.spirits, balance)[0];
     const boss = this.boss;
-    if (!boss || !boss.isAwake) {
-      this.bossLabel.setText('');
-      return;
-    }
-    const x = (GAME_WIDTH - BOSS_BAR_WIDTH) / 2;
-    const y = GAME_HEIGHT - 32;
-    this.bossBar.fillStyle(0x2a3042).fillRect(x, y, BOSS_BAR_WIDTH, 12);
-    this.bossBar.fillStyle(0xe4572e).fillRect(x, y, Math.round(BOSS_BAR_WIDTH * boss.hpFraction), 12);
-    if (boss.isWeakened) {
-      this.bossLabel.setText(`${boss.displayName} · WEAKENED · press F beside it to capture`);
-      return;
-    }
-    if (this.bossPhaseShown !== boss.phaseNumber) {
-      // The fight starts (or moves to a new phase): music and a roar.
-      if (this.bossPhaseShown === 0) gameEvents.emit('music', { track: 'boss' });
-      else gameEvents.emit('bossPhase', { x: boss.x, y: boss.y, phase: boss.phaseNumber });
-      this.bossPhaseShown = boss.phaseNumber;
-    }
-    const statuses = activeStatuses(boss.status, this.time.now).map((s) => s.toUpperCase());
-    this.bossLabel.setText([`${boss.displayName} · Phase ${boss.phaseNumber}`, ...statuses].join(' · '));
+    return {
+      hp: this.health.hp,
+      maxHp: this.health.max,
+      guarded: this.health.invulnerableUntil - time > PLAYER_IFRAMES_MS,
+      weapons: this.weapons.map((w, i) => ({
+        name: w.name,
+        archetype: w.archetype,
+        element: w.element,
+        rarity: w.rarity,
+        ammo: this.weaponStates[i]!.ammo,
+        magazine: w.magazine,
+      })),
+      weaponIndex: this.weaponIndex,
+      reload: reloading ? Phaser.Math.Clamp(1 - (state.reloadDoneAt! - time) / weapon.reloadMs, 0, 1) : null,
+      charge: weapon && state && !reloading && state.chargeStartedAt !== null ? chargeFraction(state, weapon, time) : null,
+      classAbility: this.classDef
+        ? { name: this.classDef.ability.name, wait: Math.max(0, this.classReadyAt - time), cooldown: this.classDef.ability.cooldownMs }
+        : null,
+      spirit:
+        first && this.ability
+          ? {
+              name: this.ability.name,
+              wait: Math.max(0, this.abilityReadyAt - time),
+              cooldown: this.ability.cooldownMs,
+              familyId: first.familyId,
+              element: this.ability.element,
+              spiritName: spiritName(first, getFamily(first.familyId), balance),
+              level: levelOf(first, balance),
+            }
+          : null,
+      level: progress.level,
+      xpFraction: progress.needed > 0 ? progress.into / progress.needed : 1,
+      power: powerScore(this.run.inventory, progress.level, progression),
+      secured: securedCount(this.run),
+      atRisk: { pickups: unsecuredCount(this.run), weapons: unsecuredWeaponCount(this.run), spirits: unsecuredSpiritCount(this.run) },
+      bag: { count: this.run.inventory.items.length, capacity: INVENTORY_CAPACITY },
+      boss: boss?.isAwake
+        ? {
+            name: boss.displayName,
+            fraction: boss.hpFraction,
+            marks: boss.phaseMarks,
+            element: boss.element ?? 'kinetic',
+            phase: boss.phaseNumber,
+            statuses: activeStatuses(boss.status, time).map(capitalize),
+            weakened: boss.isWeakened,
+          }
+        : null,
+    };
+  }
+
+  /** The fight starts, or moves to a new phase: music and a roar. */
+  private watchBossPhase(): void {
+    const boss = this.boss;
+    if (!boss || !boss.isAwake || boss.isWeakened || this.bossPhaseShown === boss.phaseNumber) return;
+    if (this.bossPhaseShown === 0) gameEvents.emit('music', { track: 'boss' });
+    else gameEvents.emit('bossPhase', { x: boss.x, y: boss.y, phase: boss.phaseNumber });
+    this.bossPhaseShown = boss.phaseNumber;
   }
 
   private showStageClear(bossName: string): void {
     this.stageCleared = true;
-    this.add
-      .text(GAME_WIDTH / 2, 214, `STAGE CLEAR · ${bossName} defeated · Esc returns to the hub`, {
-        fontFamily: 'monospace',
-        fontSize: '16px',
-        color: '#7ef7a3',
-        backgroundColor: '#000000aa',
-        padding: { x: 12, y: 8 },
-      })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(100);
+    this.hud.stageClear(bossName);
   }
 
-  private toast(message: string): void {
-    // One toast at a time so messages never overlap.
-    if (this.toastText) {
-      this.tweens.killTweensOf(this.toastText);
-      this.toastText.destroy();
-    }
-    const text = this.add
-      // Below the HUD lines so a message never covers them.
-      .text(GAME_WIDTH / 2, 172, message, {
-        fontFamily: 'monospace',
-        fontSize: '16px',
-        color: '#ffffff',
-        backgroundColor: '#000000aa',
-        padding: { x: 10, y: 6 },
-      })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
-      .setDepth(100);
-    this.toastText = text;
-    this.tweens.add({
-      targets: text,
-      alpha: 0,
-      delay: 1400,
-      duration: 400,
-      onComplete: () => {
-        text.destroy();
-        if (this.toastText === text) this.toastText = undefined;
-      },
-    });
+  private toast(message: string, colour?: number): void {
+    this.hud.toast(message, colour);
   }
 }

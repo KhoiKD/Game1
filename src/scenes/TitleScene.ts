@@ -5,6 +5,9 @@ import { applySettings, playUiSound } from '../audio/director';
 import { getSettings } from '../state/settings';
 import { FrameProbe, SLOW_FRAME_MS } from '../util/frameProbe';
 import { getSession } from '../state/session';
+import { displayScale } from '../art/render';
+import { artKeys } from '../art/sprites';
+import { INK, TEXT, gem, label } from '../ui/kit';
 import { useDetailCamera } from '../ui/detailCamera';
 import { gameEvents } from '../util/events';
 
@@ -28,51 +31,60 @@ export class TitleScene extends Phaser.Scene {
     this.probe = new FrameProbe(1000, 1500);
     this.input.setDefaultCursor('default');
     this.backdrop = new Backdrop(this, 'level1');
-    this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x0b0d16, 0.35).setOrigin(0, 0);
-    this.add
-      .text(GAME_WIDTH / 2, 170, 'TAMERUNNER', {
-        fontFamily: 'monospace',
-        fontSize: '64px',
-        fontStyle: 'bold',
-        color: '#ffe9a8',
-        stroke: '#1b1426',
-        strokeThickness: 8,
-      })
-      .setOrigin(0.5);
-    this.add
-      .text(GAME_WIDTH / 2, 236, 'Run. Shoot. Take their spirits.', {
-        fontFamily: 'monospace',
-        fontSize: '18px',
-        color: '#e6ebf5',
-        stroke: '#1b1426',
-        strokeThickness: 4,
-      })
-      .setOrigin(0.5);
-    const prompt = this.add
-      .text(GAME_WIDTH / 2, 360, 'Click or press any key to start', {
-        fontFamily: 'monospace',
-        fontSize: '20px',
-        color: '#ffffff',
-        stroke: '#1b1426',
-        strokeThickness: 4,
-      })
-      .setOrigin(0.5);
-    this.tweens.add({ targets: prompt, alpha: 0.35, duration: 800, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-    this.add
-      .text(GAME_WIDTH / 2, GAME_HEIGHT - 28, 'M mutes sound at any time · P pauses in a stage', {
-        fontFamily: 'monospace',
-        fontSize: '13px',
-        color: '#c9d0e4',
-        stroke: '#1b1426',
-        strokeThickness: 3,
-      })
-      .setOrigin(0.5);
+    this.composeScene();
+
+    // Darkens the left for the title without hiding the scenery.
+    const shade = this.add.graphics().setDepth(50);
+    shade.fillGradientStyle(INK.deep, INK.deep, INK.deep, INK.deep, 0.86, 0, 0.86, 0).fillRect(0, 0, 620, GAME_HEIGHT);
+
+    const emblem = gem(this, 0, 0, 15, INK.spirit).setPosition(76, 150).setDepth(51);
+    this.add.image(76, 150, 'glow').setDepth(50.5).setTint(INK.spirit).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.7).setScale(0.9);
+    this.tweens.add({ targets: emblem, y: 144, duration: 1900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+    const logo = label(this, 54, 178, 'TAMERUNNER', { size: 76, display: true, bold: true, spacing: 1 }).setDepth(51);
+    logo.setShadow(0, 4, '#05060d', 10, false, true);
+    const fill = logo.context.createLinearGradient(0, 14, 0, 82);
+    fill.addColorStop(0, '#ffffff');
+    fill.addColorStop(0.55, '#c9ffdf');
+    fill.addColorStop(1, '#62d99b');
+    logo.setFill(fill);
+    label(this, 58, 268, 'Run. Shoot. Take their spirits.', { size: 22, color: TEXT.bright }).setDepth(51);
+
+    const session = getSession();
+    const action = !session.profile.classId ? 'start' : session.run ? 'return to your last checkpoint' : 'continue';
+    const prompt = label(this, 58, 356, `Click or press any key to ${action}`, { size: 19, display: true, color: TEXT.spirit }).setDepth(51);
+    this.tweens.add({ targets: prompt, alpha: 0.4, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+    label(this, 58, GAME_HEIGHT - 40, 'M mutes sound at any time. P pauses in a stage.', { size: 13, color: TEXT.soft }).setDepth(51);
 
     gameEvents.emit('music', { track: 'hub' });
     this.input.once('pointerdown', () => this.start());
     this.input.keyboard?.once('keydown', (event: KeyboardEvent) => {
       if (event.code !== 'KeyM') this.start();
     });
+  }
+
+  /** The player's character facing down the first boss on a ledge. */
+  private composeScene(): void {
+    const floor = 470;
+    const ground = this.add.graphics().setDepth(1);
+    ground.fillStyle(0x0b1a18, 1).fillRect(0, floor, GAME_WIDTH, GAME_HEIGHT - floor);
+    ground.fillStyle(0x3f7a4c, 1).fillRect(0, floor, GAME_WIDTH, 3);
+
+    const bossKey = artKeys.boss('ember-komodo');
+    const boss = this.add.sprite(800, floor + 6, bossKey, 0).setOrigin(0.5, 1).setFlipX(true).setDepth(2);
+    boss.setScale(displayScale(bossKey) * 2.3).play(bossKey);
+    this.add.image(800, floor - 90, 'glow').setDepth(1.5).setTint(0xff6a2e).setBlendMode(Phaser.BlendModes.ADD).setScale(4.4).setAlpha(0.6);
+
+    const classId = getSession().profile.classId ?? 'vanguard';
+    const heroKey = artKeys.character(classId);
+    if (!this.textures.exists(heroKey)) return;
+    const scale = 1.7;
+    this.add.sprite(520, floor + 2, heroKey, 0).setOrigin(0.5, 1).setDepth(3).setScale(displayScale(heroKey) * scale).play(`${heroKey}-idle`);
+    const gun = artKeys.weapon('pulse-rifle', 'Tide');
+    const arm = artKeys.arm(classId);
+    const hand = { x: 518, y: floor - 38 * scale };
+    this.add.image(hand.x, hand.y, gun).setOrigin(0, 0.5).setDepth(3.1).setScale(displayScale(gun) * scale).setRotation(-0.16);
+    this.add.image(hand.x, hand.y, arm).setOrigin(4.5 / 22, 0.5).setDepth(3.2).setScale(displayScale(arm) * scale).setRotation(-0.16);
+    for (const [x, w] of [[800, 250], [520, 60]] as const) this.add.image(x, floor + 2, 'shadow').setDepth(1.2).setDisplaySize(w, 14);
   }
 
   update(time: number, delta: number): void {

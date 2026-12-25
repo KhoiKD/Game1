@@ -49,6 +49,11 @@ export class Boss extends Enemy {
     return phaseIndex(this.hpFraction, this.stats.phases) + 1;
   }
 
+  /** Health fractions at which the next phase begins, for the HUD. */
+  get phaseMarks(): number[] {
+    return this.stats.phases.map((p) => p.untilHpFraction).filter((f) => f > 0);
+  }
+
   override takeDamage(amount: number, time: number): boolean {
     this.wake(time);
     return super.takeDamage(amount, time);

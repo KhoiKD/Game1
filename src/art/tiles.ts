@@ -13,7 +13,10 @@ export const UP = 1;
 export const RIGHT = 2;
 export const DOWN = 4;
 export const LEFT = 8;
-export const VARIANTS = 2;
+/** Variants cover a patch of 4 x 2 cells with one continuous texture, so the ground has no seams. */
+const PATCH_W = 4;
+const PATCH_H = 2;
+export const VARIANTS = PATCH_W * PATCH_H;
 /** Tiles in a tileset: every neighbour combination times every variant. */
 export const TILE_COUNT = 16 * VARIANTS;
 
@@ -32,9 +35,9 @@ export function tileIndex(mask: number, variant: number): number {
   return mask * VARIANTS + (variant % VARIANTS);
 }
 
-/** A stable variant per map cell, so the ground does not visibly repeat. */
+/** The variant for a map cell: its place in the repeating patch. */
 export function cellVariant(x: number, y: number): number {
-  return (hash(x * 7 + 3, y * 13 + 5) >>> 3) % VARIANTS;
+  return (y % PATCH_H) * PATCH_W + (x % PATCH_W);
 }
 
 function hash(x: number, y: number): number {
@@ -43,9 +46,9 @@ function hash(x: number, y: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-/** Smooth value noise in 0..1, tiling every `period` texels so neighbouring tiles join up. */
+/** Smooth value noise in 0..1 that repeats every `period` texels, so neighbouring tiles join up. */
 function noise(u: number, v: number, cell: number, seed: number, period: number): number {
-  const p = period / cell;
+  const p = Math.round(period / cell);
   const x = u / cell;
   const y = v / cell;
   const x0 = Math.floor(x);
@@ -58,6 +61,37 @@ function noise(u: number, v: number, cell: number, seed: number, period: number)
   const top = corner(x0, y0) + (corner(x0 + 1, y0) - corner(x0, y0)) * sx;
   const bottom = corner(x0, y0 + 1) + (corner(x0 + 1, y0 + 1) - corner(x0, y0 + 1)) * sx;
   return top + (bottom - top) * sy;
+}
+
+/** Embedded stones: distance to the nearest and second-nearest stone centre, and that stone's id. */
+function stones(u: number, v: number, cell: number, periodU: number, periodV: number): { near: number; gap: number; id: number; dx: number; dy: number } {
+  const pu = Math.round(periodU / cell);
+  const pv = Math.round(periodV / cell);
+  const cx = Math.floor(u / cell);
+  const cy = Math.floor(v / cell);
+  let near = Infinity;
+  let next = Infinity;
+  let id = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let j = -1; j <= 1; j++) {
+    for (let i = -1; i <= 1; i++) {
+      const h = hash((((cx + i) % pu) + pu) % pu + 17, (((cy + j) % pv) + pv) % pv + 91);
+      const px = cx + i + 0.15 + ((h & 255) / 255) * 0.7;
+      const py = cy + j + 0.15 + (((h >>> 8) & 255) / 255) * 0.7;
+      const ex = u / cell - px;
+      const ey = (v / cell - py) * 1.25;
+      const d = Math.hypot(ex, ey);
+      if (d < near) {
+        next = near;
+        near = d;
+        id = h;
+        dx = ex;
+        dy = ey;
+      } else if (d < next) next = d;
+    }
+  }
+  return { near, gap: next - near, id, dx, dy };
 }
 
 type Rgb = [number, number, number];
@@ -77,13 +111,11 @@ export function paintTile(theme: StageTheme, mask: number, variant: number, size
   const openRight = !(mask & RIGHT);
   const k = size / 64; // all measurements below are for a 64-texel tile
   const edge = 2 * k;
-  const seed = variant + 1;
-
-  // Pebbles, shells, or crystals: a few per tile, placed by the variant.
-  const specks = Array.from({ length: 3 }, (_, i) => {
-    const h = hash(seed * 31 + i, mask + 7);
-    return { x: (h % 52) * k + 6 * k, y: ((h >>> 8) % 40) * k + 18 * k, r: (2 + ((h >>> 16) % 4)) * k, show: ((h >>> 20) & 3) !== 0 };
-  });
+  // Where this tile sits in the patch, in texels.
+  const u0 = (variant % PATCH_W) * size;
+  const v0 = Math.floor(variant / PATCH_W) * size;
+  const periodU = PATCH_W * size;
+  const periodV = PATCH_H * size;
 
   for (let v = 0; v < size; v++) {
     for (let u = 0; u < size; u++) {
@@ -106,43 +138,53 @@ export function paintTile(theme: StageTheme, mask: number, variant: number, size
       const dRight = openRight ? size - 1 - u : Infinity;
       const dEdge = Math.min(dTop, dBottom, dLeft, dRight, cut === -Infinity ? Infinity : -cut);
 
-      // Inside the ground: mottled body material with soft strata.
-      const n = noise(u, v, 16 * k, seed, size) * 0.6 + noise(u, v, 6 * k, seed + 9, size) * 0.4;
-      const strata = Math.sin((v / size) * Math.PI * 4 + n * 3) * 0.08;
-      let colour = ramp(body, 0.35 + n * 0.45 + strata);
+      const wu = u0 + u;
+      const wv = v0 + v;
 
-      for (const s of specks) {
-        if (!s.show) continue;
-        const d = Math.hypot((u - s.x) * 0.8, v - s.y) - s.r;
-        if (d < 0) {
-          const lit = Math.max(0, (s.x - u) * 0.5 + (s.y - v)) / (s.r * 1.4);
-          colour = theme.glowingAccent ? mixRgb(accent, [255, 255, 255], Math.min(0.6, lit)) : mixRgb(mixRgb(accent, body[2], 0.35), accent, Math.min(1, lit));
-        } else if (theme.glowingAccent && d < 4 * k) {
-          colour = mixRgb(colour, accent, 0.35 * (1 - d / (4 * k)));
+      // Inside the ground: packed earth with stones set in it, darker with depth.
+      const n = noise(wu, wv, 16 * k, 3, periodU) * 0.6 + noise(wu, wv, 8 * k, 12, periodU) * 0.4;
+      let colour = ramp(body, 0.14 + n * 0.3);
+      const stone = stones(wu + (n - 0.5) * 10 * k, wv, 21.34 * k, periodU, periodV);
+      const isGem = (stone.id >>> 20) % 9 === 0;
+      if (isGem ? stone.near < 0.2 : stone.gap > 0.14 && (stone.id >>> 16) % 5 !== 0) {
+        const lit = 0.5 - stone.dx * 0.5 - stone.dy * 0.7;
+        if (isGem) {
+          colour = theme.glowingAccent ? mixRgb(accent, [255, 255, 255], Math.max(0, lit - 0.4)) : mixRgb(body[0], accent, 0.35 + lit * 0.4);
+        } else {
+          const edgeSoft = Math.min(1, (stone.gap - 0.14) / 0.12);
+          const tone = ramp(body, Math.min(1, 0.32 + lit * 0.5 + ((stone.id >>> 4) & 15) / 90 + (n - 0.5) * 0.25));
+          colour = mixRgb(colour, tone, edgeSoft);
         }
+      } else if (isGem && theme.glowingAccent && stone.near < 0.5) {
+        colour = mixRgb(colour, accent, 0.4 * (1 - (stone.near - 0.2) / 0.3));
       }
+      const gloom = openUp ? (v / size) * 0.3 : 0.3 + (v / size) * 0.32;
+      colour = mixRgb(colour, body[2], gloom * 0.55);
+      colour = mixRgb(colour, outline, gloom * 0.6);
 
-      // Surface layer (grass, sand, moss) on an exposed top, with a wavy lower edge.
+      // Surface layer (grass, sand, moss): thick, hanging in uneven tongues over the earth.
       if (openUp) {
-        const depth = (13 + Math.sin((u / size) * Math.PI * 2 * 2 + seed) * 3 + noise(u, 0, 5 * k, seed + 3, size) * 4) * k;
+        const tongue = noise(wu, 0, 8 * k, 5, periodU);
+        const depth = (9 + tongue * tongue * 19 + noise(wu, 40, 4 * k, 8, periodU) * 4) * k;
         if (v < depth) {
-          const blades = noise(u * 3, v * 0.5, 4 * k, seed + 5, size * 3);
-          colour = ramp(top, 1 - v / depth * 0.75 + (blades - 0.5) * 0.35);
-        } else if (v < depth + 3 * k) {
-          colour = mixRgb(colour, body[2], 0.55); // shadow cast by the surface lip
+          const strands = noise(wu * 2, v * 0.35, 4 * k, 7, periodU * 2);
+          const t = v / depth;
+          colour = ramp(top, Math.min(1, Math.max(0, 1.02 - t * 0.95 + (strands - 0.5) * 0.6)));
+        } else if (v < depth + 7 * k) {
+          colour = mixRgb(colour, outline, 0.6 * (1 - (v - depth) / (7 * k))); // shadow under the lip
         }
       }
 
       // Light from the upper left: lit top and left faces, shaded right and bottom faces.
       const glint = (d: number, width: number): number => (d < width ? 1 - d / width : 0);
-      colour = mixRgb(colour, [255, 255, 240], 0.28 * glint(dTop - edge, 4 * k) + 0.12 * glint(dLeft - edge, 6 * k));
+      colour = mixRgb(colour, [255, 255, 240], 0.4 * glint(dTop - edge, 3 * k) + 0.12 * glint(dLeft - edge, 6 * k));
       colour = mixRgb(colour, outline, 0.35 * glint(dRight - edge, 8 * k) + 0.5 * glint(dBottom - edge, 10 * k));
       if (openDown) colour = mixRgb(colour, outline, 0.25 * (v / size));
 
       // Dark outline along exposed edges.
       if (dEdge < edge) colour = mixRgb(colour, outline, Math.min(1, edge - dEdge + 0.4));
 
-      const grain = ((hash(u + seed * 977, v) & 15) - 7.5) * 0.9;
+      const grain = ((hash(wu, wv) & 15) - 7.5) * 0.55;
       data[i] = colour[0] + grain;
       data[i + 1] = colour[1] + grain;
       data[i + 2] = colour[2] + grain;

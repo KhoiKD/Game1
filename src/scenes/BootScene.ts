@@ -3,6 +3,7 @@ import { ELEMENTS } from '../data/elementData';
 import { progression } from '../data/progressionData';
 import { ELEMENT_COLOR } from '../ui/elementColors';
 import { paintEffects } from '../art/effects';
+import { loadFonts } from '../ui/fonts';
 import { drawAllArt } from '../art/render';
 
 /**
@@ -28,8 +29,11 @@ export class BootScene extends Phaser.Scene {
     paintEffects(this);
     this.makeEnemyTextures();
 
-    document.getElementById('loading')?.remove();
-    this.scene.start('Title');
+    // Canvas text falls back to a system font for good if it is drawn before its font has loaded.
+    void loadFonts().then(() => {
+      document.getElementById('loading')?.remove();
+      this.scene.start('Title');
+    });
   }
 
   /**

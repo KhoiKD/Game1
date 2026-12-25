@@ -3,22 +3,22 @@ import { GAME_HEIGHT, GAME_WIDTH } from '../config';
 import { balance, getFamily } from '../data/creatureData';
 import { resolveWeaponInstance } from '../data/lootData';
 import { findClass, progression } from '../data/progressionData';
-import { weaponData } from '../data/weaponData';
 import { getSession, resetSession, saveSession, setProfile, setRun } from '../state/session';
-import { equippedItems } from '../systems/inventory';
+import { EQUIP_SLOTS, equippedItems } from '../systems/inventory';
 import { levelProgress, powerScore, requiredPower, tierStatus, type StageDef, type TierRule } from '../systems/progression';
-import { equippedSpirits, levelOf, spiritName } from '../systems/spirits';
-import { rarityCss } from '../ui/rarity';
+import { equippedSpirits } from '../systems/spirits';
+import { INK, TEXT, button, creatureKey, drawBar, drawPanel, fitImage, heading, hotspot, keycap, label, panel, scrim, spiritTile, weaponTile } from '../ui/kit';
+import { displayScale } from '../art/render';
+import { artKeys } from '../art/sprites';
+import { stageThumbnail } from '../art/stageArt';
 import type { InventorySceneData } from './InventoryScene';
 import type { SpiritsSceneData } from './SpiritsScene';
 import { useDetailCamera } from '../ui/detailCamera';
 import { gameEvents } from '../util/events';
 
-const FONT = 'monospace';
-const DIM = '#9aa4bf';
-const BRIGHT = '#e6ebf5';
-const FAINT = '#586179';
-const X = 24;
+const STAGE_X = 316;
+/** Each stage's boss, by creature family, for its picture on the stage card. */
+const STAGE_BOSS: Record<string, string> = { level1: 'ember-komodo', level2: 'tide-bluewhale', level3: 'umbra-hawkmoth' };
 const DIGIT_KEYS = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE'];
 
 /**
@@ -138,80 +138,127 @@ export class HubScene extends Phaser.Scene {
 
   private render(): void {
     this.children.removeAll(true);
-    this.add.graphics().fillStyle(0x0b0d14, 1).fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    this.add.image(0, 0, stageThumbnail(this, 'level1', GAME_WIDTH / 2, GAME_HEIGHT / 2)).setOrigin(0, 0).setDisplaySize(GAME_WIDTH, GAME_HEIGHT);
+    scrim(this, 0.66);
+    this.renderCharacter();
+    label(this, STAGE_X, 18, 'Choose a stage', { size: 28, display: true, bold: true });
+    label(this, GAME_WIDTH - 28, 30, 'Higher tiers: evolved creatures, tougher bosses, more XP', { size: 13, color: TEXT.soft, origin: [1, 0] });
+    let choice = 0;
+    progression.stages.forEach((stage, i) => {
+      this.renderStage(stage, 60 + i * 140, choice);
+      choice += progression.tiers.length;
+    });
+    const note = this.message || 'F9 erases the save and starts over.';
+    label(this, STAGE_X, GAME_HEIGHT - 44, note, { size: 14, bold: this.message !== '', color: this.message ? TEXT.gold : TEXT.faint });
+  }
+
+  /** Left column: who you are and what you carry. */
+  private renderCharacter(): void {
     const { profile } = getSession();
     const classDef = findClass(profile.classId);
     const progress = levelProgress(profile.xp, progression);
+    const x = 28;
+    const w = 268;
+    panel(this, x, 20, w, GAME_HEIGHT - 40, { alpha: 0.9, cut: 16 });
 
-    this.label(X, 14, 'HUB', BRIGHT, 22);
-    this.label(X + 70, 21, 'Pick a stage and tier to play. Everything here is saved.', DIM, 13);
+    const classId = profile.classId;
+    if (classId && this.textures.exists(artKeys.character(classId))) {
+      const look = artKeys.character(classId);
+      this.add.image(x + 62, 108, 'glow').setTint(INK.spirit).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.35).setScale(1.25);
+      this.add.image(x + 62, 164, 'shadow').setDisplaySize(84, 12);
+      this.add.sprite(x + 62, 165, look, 0).setOrigin(0.5, 1).setScale(displayScale(look) * 1.95).play(`${look}-idle`);
+      const weapon = equippedItems(profile.inventory)[0];
+      if (weapon) {
+        const { archetype, element } = resolveWeaponInstance(weapon);
+        const gun = artKeys.weapon(archetype, element);
+        const hand = { x: x + 59, y: 165 - 39 * 1.95 };
+        this.add.image(hand.x, hand.y, gun).setOrigin(0, 0.5).setScale(displayScale(gun) * 1.95).setRotation(0.35);
+        const arm = artKeys.arm(classId);
+        this.add.image(hand.x, hand.y, arm).setOrigin(4.5 / 22, 0.5).setScale(displayScale(arm) * 1.95).setRotation(0.35);
+      }
+    }
+    const tx = x + 144;
+    label(this, tx, 44, classDef?.name ?? 'No class', { size: 19, display: true, bold: true });
+    label(this, tx, 72, `Level ${progress.level}`, { size: 15, color: TEXT.soft });
+    drawBar(this.add.graphics(), tx, 95, 106, 5, progress.needed > 0 ? progress.into / progress.needed : 1, INK.spirit);
+    label(this, tx, 104, progress.needed > 0 ? `${progress.into}/${progress.needed} XP` : 'Max level', { size: 12, color: TEXT.faint });
+    label(this, tx, 124, `${this.power()}`, { size: 28, display: true, bold: true, color: TEXT.gold });
+    label(this, tx + 42, 139, 'Power', { size: 13, color: TEXT.soft });
 
-    let y = 52;
-    const xpText = progress.needed > 0 ? `XP ${progress.into}/${progress.needed}` : 'max level';
-    this.label(X, y, `${classDef?.name ?? 'No class'} · Level ${progress.level} · ${xpText} · Power ${this.power()}`, BRIGHT, 16);
-    y += 25;
+    let y = 184;
     if (classDef) {
-      const archetypes = classDef.affinity.archetypes.map((a) => weaponData.archetypes[a]?.label ?? a).join(', ');
-      this.label(X, y, `Passive: ${classDef.passiveText} · Favoured: ${archetypes} (+${Math.round(classDef.affinity.damage * 100)}%)`, DIM, 13);
-      this.label(X, y + 18, `Ability (Shift): ${classDef.ability.name}. ${classDef.ability.description}`, DIM, 13);
-      y += 40;
+      y += label(this, x + 18, y, classDef.passiveText, { size: 13, color: TEXT.soft, wrap: w - 36 }).height + 2;
+      y += label(this, x + 18, y, `${classDef.ability.name} (Shift): ${classDef.ability.description}`, { size: 13, color: TEXT.soft, wrap: w - 36 }).height;
     }
-    this.label(X, y, 'WEAPONS', DIM, 13);
-    let wx = X + 90;
-    for (const item of equippedItems(profile.inventory)) {
-      const text = this.label(wx, y, resolveWeaponInstance(item).name, rarityCss(item.rarity), 13);
-      wx += text.width + 18;
+    y = Math.max(y + 12, 244);
+    heading(this, x + 18, y, 'Weapons', w - 36);
+    y += 23;
+    const weapons = equippedItems(profile.inventory);
+    for (let i = 0; i < EQUIP_SLOTS; i++) {
+      const item = weapons[i];
+      weaponTile(this, x + 18 + i * 79, y, 74, 42, item ? resolveWeaponInstance(item) : null, false, () => this.openInventory());
     }
-    y += 18;
-    this.label(X, y, 'SPIRITS', DIM, 13);
-    const spirits = equippedSpirits(profile.spirits, balance)
-      .map((s) => `${spiritName(s, getFamily(s.familyId), balance)} Lv ${levelOf(s, balance)}`)
-      .join('   ');
-    this.label(X + 90, y, spirits || 'none equipped', spirits ? BRIGHT : FAINT, 13);
-
-    y += 30;
-    this.label(X, y, 'STAGES  higher tiers bring evolved creatures, a tougher boss, and more experience', DIM, 13);
-    y += 22;
-    let choice = 0;
-    for (const stage of progression.stages) {
-      const cleared = profile.cleared[stage.id] ?? 0;
-      this.label(X, y, stage.name, BRIGHT, 15);
-      this.label(X + 120, y + 2, stage.blurb, FAINT, 13);
-      y += 23;
-      progression.tiers.forEach((tier, index) => {
-        choice += 1;
-        const reason = this.lockReason(stage, tier);
-        const note = reason || (cleared >= tier.tier ? 'cleared · play again' : 'ready');
-        const text = this.add
-          .text(X + index * 304, y, `${choice}  ${tier.name} · ${note}\n   creatures +${tier.stageBonus} · boss x${tier.bossHpMult} · XP x${tier.xpMult}`, {
-            fontFamily: FONT,
-            fontSize: '12px',
-            color: reason ? FAINT : BRIGHT,
-            backgroundColor: reason ? '#141824' : '#2a3042',
-            padding: { x: 8, y: 6 },
-            fixedWidth: 292,
-          })
-          .setInteractive({ useHandCursor: !reason });
-        text.on('pointerdown', () => this.startStage(stage, tier));
-      });
-      y += 54;
+    y += 54;
+    heading(this, x + 18, y, 'Spirits', w - 36);
+    y += 23;
+    const spirits = equippedSpirits(profile.spirits, balance);
+    for (let i = 0; i < 5; i++) {
+      const spirit = spirits[i];
+      spiritTile(this, x + 18 + i * 47.4, y, 42, spirit ? { familyId: spirit.familyId, element: getFamily(spirit.familyId).elements[0]! } : null, { onClick: () => this.openSpirits() });
     }
 
-    const buttonY = GAME_HEIGHT - 62;
-    this.button(X, buttonY, 'I  Inventory', () => this.openInventory());
-    this.button(X + 150, buttonY, 'C  Spirits', () => this.openSpirits());
-    this.button(X + 280, buttonY, 'K  Change class', () => this.scene.start('ClassSelect'));
-    this.label(X, GAME_HEIGHT - 24, this.message || 'F9 erases the save and starts over.', this.message ? '#ffd166' : FAINT, 13);
+    const by = GAME_HEIGHT - 116;
+    button(this, x + 18, by, 113, 34, 'Inventory', () => this.openInventory(), { key: 'I', size: 13 });
+    button(this, x + 137, by, 113, 34, 'Spirits', () => this.openSpirits(), { key: 'C', size: 13 });
+    button(this, x + 18, by + 42, 232, 34, 'Change class', () => this.scene.start('ClassSelect'), { key: 'K', size: 13 });
   }
 
-  private button(x: number, y: number, text: string, action: () => void): void {
-    this.add
-      .text(x, y, text, { fontFamily: FONT, fontSize: '14px', color: BRIGHT, backgroundColor: '#2a3042', padding: { x: 10, y: 6 } })
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', action);
-  }
+  /** One stage: its landscape, its boss in shadow until beaten, and a button per tier. */
+  private renderStage(stage: StageDef, y: number, firstChoice: number): void {
+    const { profile } = getSession();
+    const w = GAME_WIDTH - 28 - STAGE_X;
+    const h = 130;
+    const cleared = profile.cleared[stage.id] ?? 0;
+    const open = this.status(stage, progression.tiers[0]!) !== 'needs-stage';
 
-  private label(x: number, y: number, text: string, color: string, size: number): Phaser.GameObjects.Text {
-    return this.add.text(x, y, text, { fontFamily: FONT, fontSize: `${size}px`, color });
+    const picture = this.add.image(STAGE_X, y, stageThumbnail(this, stage.id, w, h)).setOrigin(0, 0).setDisplaySize(w, h);
+    if (!open) picture.setTint(0x4a4f6a);
+    const shade = this.add.graphics();
+    shade.fillGradientStyle(INK.deep, INK.deep, INK.deep, INK.deep, 0.82, 0.1, 0.82, 0.1).fillRect(STAGE_X, y, w * 0.75, h);
+    shade.fillGradientStyle(INK.deep, INK.deep, INK.deep, INK.deep, 0, 0, 0.85, 0.85).fillRect(STAGE_X, y + h * 0.35, w, h * 0.65);
+
+    const boss = STAGE_BOSS[stage.id];
+    const key = boss ? creatureKey(this, boss, true) : null;
+    if (key) {
+      const portrait = fitImage(this, key, STAGE_X + w - 78, y + 42, 124, 76).setFlipX(true);
+      if (cleared === 0) portrait.setTint(0x0c0a1c).setTintMode(Phaser.TintModes.FILL).setAlpha(0.85);
+    }
+    this.add.graphics().lineStyle(1, INK.line, 1).strokeRect(STAGE_X, y, w, h);
+
+    label(this, STAGE_X + 16, y + 11, stage.name, { size: 23, display: true, bold: true, color: open ? TEXT.bright : TEXT.faint });
+    label(this, STAGE_X + 16, y + 41, stage.blurb, { size: 14, color: TEXT.soft, wrap: 340 });
+
+    const gap = 8;
+    const bw = (w - 24 - gap * 2) / 3;
+    progression.tiers.forEach((tier, i) => {
+      const reason = this.lockReason(stage, tier);
+      const done = cleared >= tier.tier;
+      const bx = STAGE_X + 12 + i * (bw + gap);
+      const by = y + h - 53;
+      const g = this.add.graphics();
+      const draw = (hot: boolean): void => {
+        g.clear();
+        if (reason) drawPanel(g, bx, by, bw, 43, { fill: INK.deep, alpha: 0.72, lineAlpha: 0.5, cut: 7 });
+        else drawPanel(g, bx, by, bw, 43, { fill: hot ? 0x2a3060 : INK.raised, alpha: 0.95, line: hot || !done ? INK.spirit : INK.line, lineAlpha: hot ? 1 : 0.75, lineWidth: hot ? 1.6 : 1, cut: 7 });
+      };
+      draw(false);
+      keycap(this, bx + 9, by + 6, `${firstChoice + i + 1}`, 10);
+      label(this, bx + 34, by + 5, tier.name, { size: 14, display: true, color: reason ? TEXT.faint : TEXT.bright });
+      const state = reason ? '' : done ? 'Cleared' : 'Ready';
+      if (state) label(this, bx + bw - 12, by + 6, state, { size: 12, bold: true, color: done ? TEXT.soft : TEXT.spirit, origin: [1, 0] });
+      const detail = reason ? reason.charAt(0).toUpperCase() + reason.slice(1) : tier.tier === 1 ? 'Standard challenge' : `Boss health x${tier.bossHpMult}, XP x${tier.xpMult}`;
+      label(this, bx + 10, by + 24, detail, { size: 12, color: reason ? TEXT.faint : TEXT.soft });
+      hotspot(this, bx, by, bw, 43, () => this.startStage(stage, tier), draw);
+    });
   }
 }

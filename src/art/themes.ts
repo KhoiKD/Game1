@@ -23,34 +23,42 @@ export interface StageTheme {
   scenery: 'thorn-forest' | 'sea-stacks' | 'fungus-cavern';
   /** Stars in the sky. */
   stars: boolean;
+  /** Shafts of light falling through the scene: colour and strength. */
+  rays: { colour: string; alpha: number };
+  /** What drifts through the air. */
+  air: 'pollen' | 'rain' | 'spores';
 }
 
 export const STAGE_THEMES: Record<string, StageTheme> = {
   // Thornway: overgrown causeway in late afternoon.
   level1: {
-    top: ['#9be36b', '#4fae4a', '#2b6b3a'],
-    body: ['#a77a4f', '#7a5236', '#4a2f22'],
+    top: ['#b4dc6c', '#5fa348', '#2b5f3a'],
+    body: ['#94705a', '#63473d', '#33242c'],
     accent: '#d9c9a3',
     glowingAccent: false,
-    sky: ['#3d6fa8', '#8fc0d8', '#f2d9a6'],
-    orb: { colour: '#fff1c2', y: 0.62, radius: 46 },
-    layers: ['#6f9aa6', '#3f6b5c', '#24443a'],
-    haze: '#e9e0c0',
+    sky: ['#3b78ad', '#9fd0d2', '#ffe2ab'],
+    orb: { colour: '#fff0c4', y: 0.4, radius: 34 },
+    layers: ['#6f9fae', '#3d6f58', '#1d3f36'],
+    haze: '#f4e3b8',
     scenery: 'thorn-forest',
     stars: false,
+    rays: { colour: '#fff0bd', alpha: 0.34 },
+    air: 'pollen',
   },
   // Brinemere: storm-lashed shore under grey-blue cloud.
   level2: {
     top: ['#f1e2b8', '#cdb684', '#8f7a52'],
-    body: ['#7f8ea3', '#56637a', '#323b4f'],
+    body: ['#75859c', '#4b5970', '#272f42'],
     accent: '#8ff0e0',
     glowingAccent: false,
-    sky: ['#26304f', '#5b7393', '#a9c1cf'],
+    sky: ['#1b2747', '#4d6a90', '#b4ccd6'],
     orb: { colour: '#e6f2ff', y: 0.3, radius: 30 },
-    layers: ['#6d84a0', '#3e5272', '#22304a'],
+    layers: ['#6c86a4', '#3f5677', '#1f2e49'],
     haze: '#c7dbe6',
     scenery: 'sea-stacks',
     stars: false,
+    rays: { colour: '#d9ecff', alpha: 0.16 },
+    air: 'rain',
   },
   // Duskhollow: sunless cavern lit by fungus and crystal.
   level3: {
@@ -58,12 +66,14 @@ export const STAGE_THEMES: Record<string, StageTheme> = {
     body: ['#4b3b63', '#33284a', '#1d1630'],
     accent: '#7ff0ff',
     glowingAccent: true,
-    sky: ['#0d0a1a', '#21183a', '#3d2a5c'],
+    sky: ['#0e0a20', '#291c4a', '#573a80'],
     orb: { colour: '#c9a6ff', y: 0.25, radius: 22 },
     layers: ['#3b2d5e', '#281f45', '#160f2b'],
-    haze: '#6a4fa0',
+    haze: '#7657b5',
     scenery: 'fungus-cavern',
     stars: true,
+    rays: { colour: '#9a7bff', alpha: 0.2 },
+    air: 'spores',
   },
 };
 

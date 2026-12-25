@@ -23,6 +23,32 @@ export function paintTexture(scene: Phaser.Scene, key: string, width: number, he
   texture.refresh();
 }
 
+/** World size of a projectile's hit area, for textures whose painted glow is larger than the shot itself. */
+const HIT_SIZE = new Map<string, number>();
+export function projectileHitSize(key: string): number | undefined {
+  return HIT_SIZE.get(key);
+}
+
+/**
+ * Paints a projectile with a halo around it. The shot is drawn at its own
+ * width x height; the margin holds only light, and the hit area stays the
+ * size of the shot.
+ */
+function paintShot(scene: Phaser.Scene, key: string, width: number, height: number, halo: string, margin: number, paint: Paint): void {
+  HIT_SIZE.set(key, Math.max(6, Math.min(width, height)));
+  const w = width + margin * 2;
+  const h = height + margin * 2;
+  paintTexture(scene, key, w, h, (ctx) => {
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(w / 2, h / 2);
+    glowBlob(ctx, 0, 0, 1, [[0, `${halo}b0`], [0.35, `${halo}55`], [1, `${halo}00`]]);
+    ctx.restore();
+    ctx.translate(margin, margin);
+    paint(ctx);
+  });
+}
+
 const hex = (n: number): string => `#${n.toString(16).padStart(6, '0')}`;
 
 function glowBlob(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, stops: Array<[number, string]>): void {
@@ -48,7 +74,7 @@ function paintProjectiles(scene: Phaser.Scene): void {
     const fade = (c: string): string => `${c}00`;
 
     // Tracer: a capsule with a hot core and a fading tail.
-    paintTexture(scene, key('bullet'), 10, 4, (ctx) => {
+    paintShot(scene, key('bullet'), 10, 4, edge, 7, (ctx) => {
       const g = ctx.createLinearGradient(0, 0, 10, 0);
       g.addColorStop(0, fade(edge));
       g.addColorStop(0.45, edge);
@@ -63,8 +89,8 @@ function paintProjectiles(scene: Phaser.Scene): void {
       ctx.ellipse(7.2, 2, 2.4, 0.9, 0, 0, Math.PI * 2);
       ctx.fill();
     });
-    paintTexture(scene, key('pellet'), 6, 6, (ctx) => glowBlob(ctx, 3, 3, 3, [[0, core], [0.35, body], [0.75, edge], [1, fade(edge)]]));
-    paintTexture(scene, key('beam'), 26, 3, (ctx) => {
+    paintShot(scene, key('pellet'), 6, 6, edge, 6, (ctx) => glowBlob(ctx, 3, 3, 3, [[0, core], [0.35, body], [0.75, edge], [1, fade(edge)]]));
+    paintShot(scene, key('beam'), 26, 3, edge, 5, (ctx) => {
       const g = ctx.createLinearGradient(0, 0, 0, 3);
       g.addColorStop(0, fade(edge));
       g.addColorStop(0.3, body);
@@ -74,7 +100,7 @@ function paintProjectiles(scene: Phaser.Scene): void {
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, 26, 3);
     });
-    paintTexture(scene, key('grenade'), 12, 12, (ctx) => {
+    paintShot(scene, key('grenade'), 12, 12, edge, 7, (ctx) => {
       glowBlob(ctx, 6, 6, 6, [[0, `${body}cc`], [1, fade(edge)]]);
       const shell = ctx.createRadialGradient(4.5, 4.5, 0.5, 6, 6, 4.5);
       shell.addColorStop(0, '#d8dde8');
@@ -91,7 +117,7 @@ function paintProjectiles(scene: Phaser.Scene): void {
       ctx.fillRect(3.2, 5.4, 5.6, 1.2); // band
       glowBlob(ctx, 8.6, 3.2, 1.8, [[0, core], [0.5, body], [1, fade(body)]]); // lit fuse
     });
-    paintTexture(scene, key('slash'), 12, 28, (ctx) => {
+    paintShot(scene, key('slash'), 12, 28, edge, 6, (ctx) => {
       // A crescent of light, brightest along its leading edge.
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -104,7 +130,7 @@ function paintProjectiles(scene: Phaser.Scene): void {
       ctx.fillStyle = g;
       ctx.fill();
     });
-    paintTexture(scene, key('charge-shot'), 30, 12, (ctx) => {
+    paintShot(scene, key('charge-shot'), 30, 12, edge, 10, (ctx) => {
       // A comet: glowing head, tapering tail.
       ctx.beginPath();
       ctx.moveTo(0, 6);
@@ -125,7 +151,7 @@ export function paintEffects(scene: Phaser.Scene): void {
   paintProjectiles(scene);
 
   // Hostile shots are always the same hot magenta, so they read against any element.
-  paintTexture(scene, 'enemy-bullet', 10, 10, (ctx) => {
+  paintShot(scene, 'enemy-bullet', 10, 10, '#ff2f6a', 7, (ctx) => {
     glowBlob(ctx, 5, 5, 5, [[0, '#ffffff'], [0.25, '#ffd0e0'], [0.55, '#ff4f7a'], [0.85, '#a3124a'], [1, '#a3124a00']]);
   });
 
@@ -225,7 +251,7 @@ export function paintEffects(scene: Phaser.Scene): void {
 
   // Health shard pickup: a faceted green crystal with a halo.
   paintTexture(scene, 'pickup', 16, 16, (ctx) => {
-    glowBlob(ctx, 8, 8, 8, [[0, '#b8ffd0aa'], [1, '#5fd38d00']]);
+    glowBlob(ctx, 8, 8, 8, [[0, '#d8ffe6ff'], [0.5, '#7ef7b488'], [1, '#5fd38d00']]);
     const facets: Array<[string, number[]]> = [
       ['#d6ffe4', [8, 1.5, 3.5, 8, 8, 8]],
       ['#7ef7a3', [8, 1.5, 12.5, 8, 8, 8]],
@@ -268,14 +294,52 @@ export function paintEffects(scene: Phaser.Scene): void {
     GAME_WIDTH,
     GAME_HEIGHT,
     (ctx) => {
-      const g = ctx.createRadialGradient(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_HEIGHT * 0.35, GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH * 0.62);
+      const g = ctx.createRadialGradient(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_HEIGHT * 0.5, GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH * 0.62);
       g.addColorStop(0, 'rgba(200, 20, 40, 0)');
-      g.addColorStop(1, 'rgba(200, 20, 40, 0.85)');
+      g.addColorStop(1, 'rgba(200, 20, 40, 0.8)');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
     },
     0.5,
   );
+
+  // Permanent soft darkening toward the screen edges, which settles the eye on the middle.
+  paintTexture(scene, 'shade-frame', GAME_WIDTH, GAME_HEIGHT, (ctx) => {
+    const g = ctx.createRadialGradient(GAME_WIDTH / 2, GAME_HEIGHT * 0.48, GAME_HEIGHT * 0.5, GAME_WIDTH / 2, GAME_HEIGHT * 0.48, GAME_WIDTH * 0.66);
+    g.addColorStop(0, 'rgba(8, 6, 22, 0)');
+    g.addColorStop(1, 'rgba(8, 6, 22, 0.62)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+  }, 0.5);
+  // A shaft of light: soft on both sides, fading toward the ground.
+  paintTexture(scene, 'ray', 120, 560, (ctx) => {
+    const across = ctx.createLinearGradient(0, 0, 120, 0);
+    across.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    across.addColorStop(0.35, 'rgba(255, 255, 255, 0.5)');
+    across.addColorStop(0.55, 'rgba(255, 255, 255, 0.3)');
+    across.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = across;
+    ctx.fillRect(0, 0, 120, 560);
+    ctx.globalCompositeOperation = 'destination-in';
+    const down = ctx.createLinearGradient(0, 0, 0, 560);
+    down.addColorStop(0, 'rgba(0, 0, 0, 1)');
+    down.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = down;
+    ctx.fillRect(0, 0, 120, 560);
+  }, 0.5);
+  paintTexture(scene, 'raindrop', 8, 30, (ctx) => {
+    const g = ctx.createLinearGradient(8, 0, 0, 30);
+    g.addColorStop(0, 'rgba(220, 238, 255, 0)');
+    g.addColorStop(1, 'rgba(220, 238, 255, 0.9)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(7.6, 0);
+    ctx.lineTo(0.6, 30);
+    ctx.stroke();
+  });
+  // A wide soft light for lamps, pickups, and the backs of menu portraits.
+  paintTexture(scene, 'glow', 128, 128, (ctx) => glowBlob(ctx, 64, 64, 64, [[0, '#ffffffcc'], [0.3, '#ffffff66'], [1, '#ffffff00']]), 1);
 
   // Soft contact shadow under feet.
   paintTexture(scene, 'shadow', 32, 10, (ctx) => {

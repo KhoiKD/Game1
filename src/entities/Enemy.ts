@@ -77,6 +77,8 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
   /** Element pip and status pips drawn above the enemy. */
   private readonly badge: Phaser.GameObjects.Graphics;
   private badgeKey = '';
+  /** Light behind the creature in its element's colour, so it stands out from the scenery. */
+  private readonly halo: Phaser.GameObjects.Image;
 
   /** `def.x, def.y` is the point on the surface the enemy stands on. */
   constructor(
@@ -103,6 +105,14 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
     scene.physics.add.existing(this);
     this.setDepth(3);
     this.useLook(false);
+    const reach = Math.max(this.displayWidth, this.displayHeight) * 2.1;
+    this.halo = scene.add
+      .image(this.x, this.y, 'glow')
+      .setDepth(2.9)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setTint(this.element ? ELEMENT_COLOR[this.element] : 0xffffff)
+      .setAlpha(0.7)
+      .setDisplaySize(reach, reach);
     this.badge = scene.add.graphics().setDepth(4);
     this.refreshBadge(scene.time.now);
   }
@@ -160,6 +170,7 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
     this.weakenedAt = time;
     this.weakenedEnd = until;
     this.flashUntil = 0;
+    this.clearFlash();
     this.useLook(false);
     this.setVelocityX(0);
   }
@@ -169,14 +180,18 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
     if (this.hp <= 0) return false;
     this.hp = Math.max(0, this.hp - amount);
     this.flashUntil = time + HIT_FLASH_MS;
-    this.setAlpha(0.45);
+    this.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
     return this.hp === 0;
+  }
+
+  private clearFlash(): void {
+    this.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
   }
 
   tick(ctx: EnemyContext): void {
     if (this.flashUntil !== 0 && ctx.time >= this.flashUntil) {
       this.flashUntil = 0;
-      this.setAlpha(1);
+      this.clearFlash();
     }
     if (this.weakenedEnd !== null) {
       // Staggered: no attacks, no movement, and a pulse so it reads as capturable.
@@ -192,6 +207,10 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
 
   /** Called instead of tick() while the player is far away. */
   idle(): void {
+    if (this.flashUntil !== 0) {
+      this.flashUntil = 0;
+      this.clearFlash();
+    }
     this.setAlpha(this.weakenedEnd !== null ? 0.6 : 1);
     this.setVelocityX(0);
     this.refreshBadge(this.scene.time.now);
@@ -199,6 +218,7 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
 
   override destroy(fromScene?: boolean): void {
     this.badge.destroy();
+    this.halo.destroy();
     super.destroy(fromScene);
   }
 
@@ -206,7 +226,8 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
 
   /** Keeps the badge above the enemy and redraws it only when its contents change. */
   private refreshBadge(time: number): void {
-    this.badge.setPosition(this.x, this.y - this.displayHeight / 2 - 10);
+    this.badge.setPosition(this.x, this.y - this.displayHeight / 2 - 16);
+    this.halo.setPosition(this.x, this.y);
     const statuses = activeStatuses(this.status, time);
     const key = statuses.join(',');
     if (key === this.badgeKey && this.badge.commandBuffer.length > 0) return;

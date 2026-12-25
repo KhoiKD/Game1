@@ -14,8 +14,9 @@ import {
 } from '../systems/inventory';
 import { matchups } from '../systems/combat';
 import type { WeaponInstance } from '../systems/loot';
-import { ELEMENT_COLOR, css } from '../ui/elementColors';
-import { capitalize, rarityCss } from '../ui/rarity';
+import { artKeys } from '../art/sprites';
+import { INK, TEXT, button, drawBar, elementTag, fitImage, gem, heading, keycap, label, panel, screenHeader, scrim, weaponTile } from '../ui/kit';
+import { RARITY_COLOR, capitalize, rarityCss } from '../ui/rarity';
 import { useDetailCamera } from '../ui/detailCamera';
 
 export interface InventorySceneData {
@@ -24,12 +25,10 @@ export interface InventorySceneData {
   onClose: (inventory: Inventory) => void;
 }
 
-const FONT = 'monospace';
-const DIM = '#9aa4bf';
-const BRIGHT = '#e6ebf5';
-const LEFT_X = 24;
-const DETAIL_X = 500;
-const BACKPACK_ROWS = 9;
+const LEFT_X = 28;
+const LEFT_W = 414;
+const DETAIL_X = 462;
+const COLUMNS = 5;
 
 /**
  * Inventory screen, shown over the paused level. Click a weapon to inspect it,
@@ -104,100 +103,121 @@ export class InventoryScene extends Phaser.Scene {
   private render(): void {
     this.children.removeAll(true);
     // Opaque, so the level's HUD cannot show through behind the text.
-    this.add.graphics().fillStyle(0x0b0d14, 1).fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.label(LEFT_X, 16, 'INVENTORY', BRIGHT, 20);
-    this.label(LEFT_X, 46, 'Click a weapon to inspect · 1 2 3 equip to slot · X discard · I or Esc close', DIM, 13);
+    scrim(this, 1);
+    screenHeader(this, 'Inventory', [['X', 'discard'], ['ESC', 'close']]);
 
-    this.label(LEFT_X, 84, 'EQUIPPED', DIM, 13);
+    heading(this, LEFT_X, 72, 'Equipped', LEFT_W);
+    const slotW = (LEFT_W - 16) / EQUIP_SLOTS;
     for (let slot = 0; slot < EQUIP_SLOTS; slot++) {
       const uid = this.inventory.equipped[slot] ?? null;
       const item = uid === null ? undefined : this.inventory.items.find((i) => i.uid === uid);
-      const y = 106 + slot * 26;
-      this.label(LEFT_X, y, `${slot + 1}`, DIM, 15);
-      if (item) this.itemRow(LEFT_X + 24, y, item);
-      else this.label(LEFT_X + 24, y, 'empty', '#586179', 15);
+      const x = LEFT_X + slot * (slotW + 8);
+      this.tile(x, 96, slotW, 66, item);
+      keycap(this, x + 6, 100, `${slot + 1}`, 10);
+      const name = item ? resolveWeaponInstance(item).name : 'Empty';
+      label(this, x + slotW / 2, 166, name, { size: 13, bold: true, color: item ? rarityCss(item.rarity) : TEXT.faint, origin: [0.5, 0] });
     }
 
     const backpack = backpackItems(this.inventory);
-    this.label(LEFT_X, 204, `BACKPACK  ${this.inventory.items.length}/${INVENTORY_CAPACITY} carried`, DIM, 13);
-    if (backpack.length === 0) {
-      this.label(LEFT_X, 226, 'Empty. Defeated enemies can drop weapons.', '#586179', 14);
+    heading(this, LEFT_X, 202, 'Backpack', LEFT_W, `${this.inventory.items.length}/${INVENTORY_CAPACITY} carried`);
+    const cellW = (LEFT_W - (COLUMNS - 1) * 7) / COLUMNS;
+    // Every carried weapon could be in the backpack, so there is a cell for each.
+    for (let i = 0; i < INVENTORY_CAPACITY; i++) {
+      this.tile(LEFT_X + (i % COLUMNS) * (cellW + 7), 226 + Math.floor(i / COLUMNS) * 61, cellW, 54, backpack[i]);
     }
-    backpack.forEach((item, index) => {
-      const column = Math.floor(index / BACKPACK_ROWS);
-      const row = index % BACKPACK_ROWS;
-      this.itemRow(LEFT_X + column * 230, 226 + row * 26, item);
-    });
+    if (backpack.length === 0) label(this, LEFT_X + LEFT_W / 2, 338, 'Empty. Defeated enemies can drop weapons.', { size: 15, color: TEXT.soft, origin: [0.5, 0.5] });
 
     this.renderDetails();
-    if (this.message) this.label(LEFT_X, GAME_HEIGHT - 30, this.message, '#ffd166', 14);
+    if (this.message) label(this, LEFT_X, GAME_HEIGHT - 56, this.message, { size: 14, bold: true, color: TEXT.gold, wrap: LEFT_W });
   }
 
-  private renderDetails(): void {
-    const item = this.inventory.items.find((i) => i.uid === this.selectedUid);
-    this.add.graphics().lineStyle(1, 0x2a3042).lineBetween(DETAIL_X - 20, 84, DETAIL_X - 20, GAME_HEIGHT - 50);
+  private tile(x: number, y: number, w: number, h: number, item: WeaponInstance | undefined): void {
     if (!item) {
-      this.label(DETAIL_X, 106, 'Select a weapon to see its stats.', DIM, 14);
+      weaponTile(this, x, y, w, h, null);
       return;
     }
-    const weapon = resolveWeaponInstance(item);
-    this.label(DETAIL_X, 84, weapon.name, rarityCss(item.rarity), 20);
-    this.label(DETAIL_X, 112, `${capitalize(item.rarity)} · ${weapon.archetypeLabel} · ${weapon.element}`, DIM, 14);
-
-    this.label(DETAIL_X, 132, elementLine(weapon), css(ELEMENT_COLOR[weapon.element]), 13);
-
-    let y = 158;
-    for (const [name, value] of statLines(weapon)) {
-      this.label(DETAIL_X, y, name, DIM, 13);
-      this.label(DETAIL_X + 110, y, value, BRIGHT, 13);
-      y += 18;
-    }
-
-    y += 8;
-    this.label(DETAIL_X, y, 'PERKS', DIM, 13);
-    y += 20;
-    if (item.perks.length === 0) this.label(DETAIL_X, y, 'None', '#586179', 13);
-    for (const id of item.perks) {
-      const perk = getPerk(id);
-      this.label(DETAIL_X, y, `${perk.name}`, BRIGHT, 13);
-      this.label(DETAIL_X + 150, y, perk.description, DIM, 13);
-      y += 18;
-    }
-
-    const buttonY = GAME_HEIGHT - 62;
-    for (let slot = 0; slot < EQUIP_SLOTS; slot++) {
-      this.button(DETAIL_X + slot * 106, buttonY, `Equip ${slot + 1}`, () => this.equipSelected(slot));
-    }
-    this.button(DETAIL_X + EQUIP_SLOTS * 106, buttonY, 'Discard', () => this.discardSelected());
-  }
-
-  private itemRow(x: number, y: number, item: WeaponInstance): void {
-    const weapon = resolveWeaponInstance(item);
-    const selected = item.uid === this.selectedUid;
-    const text = this.label(x, y, `${selected ? '>' : ' '} ${weapon.name}`, rarityCss(item.rarity), 15);
-    if (selected) text.setBackgroundColor('#1c2233');
-    text.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
+    weaponTile(this, x, y, w, h, resolveWeaponInstance(item), item.uid === this.selectedUid, () => {
       this.selectedUid = item.uid;
       this.message = '';
       this.render();
     });
   }
 
-  private button(x: number, y: number, text: string, action: () => void): void {
-    this.add
-      .text(x, y, text, {
-        fontFamily: FONT,
-        fontSize: '14px',
-        color: BRIGHT,
-        backgroundColor: '#2a3042',
-        padding: { x: 10, y: 6 },
-      })
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', action);
-  }
+  private renderDetails(): void {
+    const x = DETAIL_X;
+    const w = GAME_WIDTH - 28 - x;
+    const item = this.inventory.items.find((i) => i.uid === this.selectedUid);
+    panel(this, x, 72, w, GAME_HEIGHT - 100, { alpha: 1, cut: 16 });
+    if (!item) {
+      label(this, x + 24, 100, 'Select a weapon to see its stats.', { size: 15, color: TEXT.soft });
+      return;
+    }
+    const weapon = resolveWeaponInstance(item);
+    const colour = RARITY_COLOR[item.rarity];
+    // The weapon on a field of its rarity's light.
+    const g = this.add.graphics();
+    g.fillGradientStyle(colour, colour, colour, colour, 0.34, 0.06, 0.1, 0).fillRect(x + 1, 73, w - 18, 104);
+    g.fillStyle(colour, 1).fillRect(x, 72, 3, 104);
+    const art = artKeys.weapon(weapon.archetype, weapon.element);
+    fitImage(this, art, x + w - 108, 126, 176, 84);
+    label(this, x + 20, 84, weapon.name, { size: 24, display: true, bold: true });
+    label(this, x + 20, 115, `${capitalize(item.rarity)} ${weapon.archetypeLabel}`, { size: 15, bold: true, color: rarityCss(item.rarity) });
+    elementTag(this, x + 20, 138, weapon.element, 14);
 
-  private label(x: number, y: number, text: string, color: string, size: number): Phaser.GameObjects.Text {
-    return this.add.text(x, y, text, { fontFamily: FONT, fontSize: `${size}px`, color });
+    label(this, x + 20, 184, elementLine(weapon), { size: 13, color: TEXT.soft, wrap: w - 40 });
+
+    const lines = statLines(weapon);
+    const half = (w - 40 - 22) / 2;
+    lines.forEach(([name, value], i) => {
+      const sx = x + 20 + (i % 2) * (half + 22);
+      const sy = 210 + Math.floor(i / 2) * 27;
+      label(this, sx, sy, name, { size: 13, color: TEXT.soft });
+      label(this, sx + half, sy, value, { size: 13, display: true, origin: [1, 0] });
+      const fraction = statFraction(name, weapon);
+      if (fraction !== null) drawBar(this.add.graphics(), sx, sy + 18, half, 3, fraction, INK.spirit, INK.raised, 1);
+    });
+
+    let y = 214 + Math.ceil(lines.length / 2) * 27;
+    heading(this, x + 20, y, 'Perks', w - 40);
+    y += 22;
+    if (item.perks.length === 0) label(this, x + 20, y, 'None. Rarer weapons roll more.', { size: 13, color: TEXT.faint });
+    for (const id of item.perks) {
+      const perk = getPerk(id);
+      gem(this, x + 25, y + 9, 3.6, colour);
+      const name = label(this, x + 36, y, perk.name, { size: 14, bold: true });
+      label(this, x + 36 + name.width + 10, y + 1, perk.description, { size: 13, color: TEXT.soft });
+      y += 20;
+    }
+
+    const by = GAME_HEIGHT - 76;
+    for (let slot = 0; slot < EQUIP_SLOTS; slot++) {
+      button(this, x + 20 + slot * 100, by, 93, 34, 'Equip', () => this.equipSelected(slot), { key: `${slot + 1}`, size: 13 });
+    }
+    button(this, x + w - 118, by, 98, 34, 'Discard', () => this.discardSelected(), { key: 'X', danger: true, size: 13 });
+  }
+}
+
+/** How full a stat's bar is, against the best that stat reaches in the game. Null for stats without a scale. */
+function statFraction(name: string, weapon: ResolvedWeapon): number | null {
+  switch (name) {
+    case 'Damage':
+      return Math.min(1, Math.sqrt((weapon.damage * weapon.pellets) / 14));
+    case 'Fire rate':
+      return Math.min(1, 1000 / weapon.fireIntervalMs / 12);
+    case 'Range':
+      return Math.min(1, weapon.range / 900);
+    case 'Stability':
+      return weapon.stability / 100;
+    case 'Handling':
+      return weapon.handling / 100;
+    case 'Reload':
+      return Math.max(0.05, Math.min(1, 1 - weapon.reloadMs / 3200)); // shorter is better
+    case 'Magazine':
+      return Math.min(1, weapon.magazine / 60);
+    case 'Crit chance':
+      return Math.min(1, weapon.critChance / 0.4);
+    default:
+      return null;
   }
 }
 
@@ -205,10 +225,10 @@ const round = (value: number, digits = 1): string => String(Number(value.toFixed
 
 /** What the weapon's element is good and bad against, and the status it builds. */
 export function elementLine(weapon: ResolvedWeapon): string {
-  if (weapon.element === 'kinetic') return 'Kinetic: neutral against everything, no status';
+  if (weapon.element === 'kinetic') return 'Neutral against everything, and builds no status';
   const { strongAgainst, weakAgainst } = matchups(weapon.element, elementRules);
   const status = elementRules.elements[weapon.element].status;
-  return `Strong vs ${strongAgainst} · weak vs ${weakAgainst} · builds ${status}`;
+  return `Strong against ${strongAgainst}, weak against ${weakAgainst}, builds ${status}`;
 }
 
 /** Player-facing stat lines for the details panel. */

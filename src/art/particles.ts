@@ -145,12 +145,12 @@ export class StageFeedback {
     const unit = displayScale('spark');
     this.scene.tweens.killTweensOf(this.flash);
     this.flash
-      .setPosition(x + Math.cos(angle) * 24, y + Math.sin(angle) * 24)
+      .setPosition(x + Math.cos(angle) * 42, y + Math.sin(angle) * 42)
       .setTint(element === 'kinetic' ? 0xffd27a : ELEMENT_COLOR[element])
-      .setScale(unit * 2.6)
+      .setScale(unit * 4.2)
       .setAlpha(1)
       .setVisible(true);
-    this.scene.tweens.add({ targets: this.flash, alpha: 0, scale: unit * 1.2, duration: 70, onComplete: () => this.flash.setVisible(false) });
+    this.scene.tweens.add({ targets: this.flash, alpha: 0, scale: unit * 1.6, duration: 80, onComplete: () => this.flash.setVisible(false) });
   }
 
   private ring(x: number, y: number, radius: number, element: WeaponElement | null): void {

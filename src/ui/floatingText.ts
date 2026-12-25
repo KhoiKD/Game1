@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { DISPLAY } from './fonts';
 
 const POOL_SIZE = 32;
 
@@ -15,7 +16,7 @@ export class FloatingText {
     for (let i = 0; i < POOL_SIZE; i++) {
       this.pool.push(
         scene.add
-          .text(0, 0, '', { fontFamily: 'monospace', fontSize: '13px', color: '#ffffff', stroke: '#000000', strokeThickness: 3 })
+          .text(0, 0, '', { fontFamily: DISPLAY, fontStyle: '700', fontSize: '15px', color: '#ffffff', stroke: '#0b0d1a', strokeThickness: 4 })
           .setOrigin(0.5)
           .setDepth(50)
           .setVisible(false),
@@ -27,12 +28,15 @@ export class FloatingText {
     const label = this.pool[this.next]!;
     this.next = (this.next + 1) % POOL_SIZE;
     this.scene.tweens.killTweensOf(label);
-    label.setText(text).setColor(color).setFontSize(size).setPosition(x, y).setAlpha(1).setVisible(true);
+    // Pops in large, settles, then drifts up and fades.
+    label.setText(text).setColor(color).setFontSize(size + 3).setPosition(x, y).setAlpha(1).setScale(1.5).setVisible(true);
+    this.scene.tweens.add({ targets: label, scale: 1, duration: 130, ease: 'Back.easeOut' });
     this.scene.tweens.add({
       targets: label,
-      y: y - 26,
-      alpha: 0,
-      duration: 520,
+      y: y - 30,
+      alpha: { from: 1, to: 0, ease: 'Cubic.easeIn' },
+      duration: 680,
+      ease: 'Cubic.easeOut',
       onComplete: () => label.setVisible(false),
     });
   }

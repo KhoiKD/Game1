@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { displayScale } from '../art/render';
 import { artKeys } from '../art/sprites';
 import type { NpcDef } from '../data/npcData';
+import { INK, TEXT, drawPanel, label } from '../ui/kit';
 import type { Vec2 } from '../util/aim';
 
 const TALK_RANGE = 110;
@@ -12,7 +13,9 @@ const LINE_MS = 4200;
  * a speech bubble above them steps through their lines for this stage.
  */
 export class Npc extends Phaser.GameObjects.Sprite {
-  private readonly bubble: Phaser.GameObjects.Text;
+  private readonly bubble: Phaser.GameObjects.Container;
+  private readonly words: Phaser.GameObjects.Text;
+  private readonly frameShape: Phaser.GameObjects.Graphics;
   private lineIndex = 0;
   private nextLineAt = 0;
   private talking = false;
@@ -23,25 +26,32 @@ export class Npc extends Phaser.GameObjects.Sprite {
     x: number,
     y: number,
     npcId: string,
-    private readonly def: NpcDef,
+    def: NpcDef,
     private readonly lines: string[],
   ) {
     super(scene, x, y, artKeys.npc(npcId), 0);
     this.setOrigin(0.5, 1).setDepth(2).setScale(displayScale(artKeys.npc(npcId)));
     scene.add.existing(this);
     this.play(artKeys.npc(npcId));
-    this.bubble = scene.add
-      .text(x, y - this.displayHeight - 10, '', {
-        fontFamily: 'monospace',
-        fontSize: '13px',
-        color: '#1b1426',
-        backgroundColor: '#f4f1ffee',
-        padding: { x: 8, y: 6 },
-        wordWrap: { width: 260 },
-      })
-      .setOrigin(0.5, 1)
-      .setDepth(60)
-      .setVisible(false);
+    this.frameShape = scene.add.graphics();
+    const speaker = label(scene, 0, 0, `${def.name} the ${def.title}`, { size: 13, display: true, color: TEXT.gold });
+    this.words = label(scene, 0, 18, '', { size: 14, wrap: 250 });
+    this.bubble = scene.add.container(x, y - this.displayHeight - 14, [this.frameShape, speaker, this.words]).setDepth(60).setVisible(false);
+  }
+
+  /** Fits the bubble around the current line, with its pointer over the speaker. */
+  private say(line: string): void {
+    if (this.words.text === line) return;
+    this.words.setText(line);
+    const w = Math.max(this.words.width, 150) + 24;
+    const h = this.words.height + 36;
+    // Stay on screen when the speaker stands near the left edge of the stage.
+    const left = Math.max(12 - this.x, -w / 2);
+    this.bubble.iterate((child: Phaser.GameObjects.GameObject) => {
+      if (child instanceof Phaser.GameObjects.Text) child.setPosition(left + 12, (child === this.words ? 27 : 9) - h);
+    });
+    drawPanel(this.frameShape.clear(), left, -h, w, h, { alpha: 0.93, cut: 9, line: INK.gold, lineAlpha: 0.55 });
+    this.frameShape.fillStyle(INK.panel, 0.93).fillTriangle(-7, -0.5, 7, -0.5, 0, 9);
   }
 
   get speaking(): boolean {
@@ -68,7 +78,8 @@ export class Npc extends Phaser.GameObjects.Sprite {
       this.lineIndex = (this.lineIndex + 1) % this.lines.length;
       this.nextLineAt = time + LINE_MS;
     }
-    this.bubble.setText(`${this.def.name} the ${this.def.title}\n${this.currentLine}`).setVisible(this.lines.length > 0);
+    if (this.lines.length > 0) this.say(this.currentLine);
+    this.bubble.setVisible(this.lines.length > 0);
   }
 
   override destroy(fromScene?: boolean): void {

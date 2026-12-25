@@ -5,6 +5,9 @@ import { classIds } from '../src/data/progressionData';
 import { ARCHETYPE_IDS, WEAPON_ELEMENTS } from '../src/data/weaponData';
 import { OUTLINE } from '../src/art/palette';
 import { gridProblems, gridSize, layer, mirror, rasterize, replaceRows, swapChars } from '../src/art/pixel';
+import { bossSize, creatureSize } from '../src/art/painted/creatures';
+import { HERO_FRAMES, heroArmArt, heroArt } from '../src/art/painted/heroes';
+import { paintedWeapon } from '../src/art/painted/weapons';
 import { powerOfTwoAtMost, scale2x, shadeGrid } from '../src/art/shade';
 import { STAGE_THEMES, themeFor } from '../src/art/themes';
 import { DOWN, LEFT, RIGHT, TILE_COUNT, UP, VARIANTS, neighbourMask, paintTile, tileIndex } from '../src/art/tiles';
@@ -209,4 +212,34 @@ describe('ground tiles', () => {
       expect(alphaAt(buried, 0, 0)).toBe(255);
     });
   }
+});
+
+describe('painted art', () => {
+  // Hitboxes come from texture size, so repainting a sprite must not change its footprint.
+  const footprint = (art: SpriteArt): [number, number] => {
+    const { width, height } = gridSize(art.frames[0]!);
+    return [(width + 2) * art.scale, (height + 2) * art.scale];
+  };
+
+  for (const familyId of CREATURE_FAMILIES) {
+    it(`${familyId} keeps its hitbox footprint`, () => {
+      expect(creatureSize(familyId)).toEqual(footprint(creatureArt(familyId, 'Ember')!));
+    });
+  }
+
+  for (const familyId of BOSS_FAMILIES) {
+    it(`boss ${familyId} keeps its hitbox footprint`, () => {
+      expect(bossSize(familyId)).toEqual(footprint(bossArt(familyId, 'Ember')!));
+    });
+  }
+
+  it('covers every class with a 32 x 64 figure and a weapon arm, and every weapon', () => {
+    for (const classId of classIds) {
+      const art = heroArt(classId)!;
+      expect([art.width, art.height], classId).toEqual([32, 64]);
+      expect(Math.max(...HERO_FRAMES.idle, ...HERO_FRAMES.run, ...HERO_FRAMES.jump, ...HERO_FRAMES.fall)).toBe(art.frames - 1);
+      expect(heroArmArt(classId), classId).not.toBeNull();
+    }
+    for (const archetype of ARCHETYPE_IDS) expect(paintedWeapon(archetype, 'Ember'), archetype).not.toBeNull();
+  });
 });

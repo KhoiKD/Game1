@@ -1,18 +1,21 @@
 import Phaser from 'phaser';
-import { GAME_WIDTH } from '../config';
+import { GAME_HEIGHT, GAME_WIDTH } from '../config';
 import { displayScale } from '../art/render';
 import { playUiSound } from '../audio/director';
 import { artKeys } from '../art/sprites';
 import { classDefs, classIds } from '../data/progressionData';
 import { weaponData } from '../data/weaponData';
 import { getSession, saveSession, setProfile } from '../state/session';
+import { stageThumbnail } from '../art/stageArt';
+import { css } from '../ui/elementColors';
+import { INK, TEXT, drawPanel, hotspot, keycap, label, scrim } from '../ui/kit';
 import { useDetailCamera } from '../ui/detailCamera';
 import { gameEvents } from '../util/events';
 
-const FONT = 'monospace';
-const DIM = '#9aa4bf';
-const BRIGHT = '#e6ebf5';
-const COLUMN_WIDTH = 296;
+const CARD_WIDTH = 292;
+const CARD_HEIGHT = 424;
+/** The light each class stands in. */
+const CLASS_LIGHT: Record<string, number> = { vanguard: 0xffb84d, skirmisher: 0xff8a4d, warden: 0x45e6dc };
 const DIGIT_KEYS = ['ONE', 'TWO', 'THREE', 'FOUR'];
 
 /** Pick a class. Shown on a new game and from the hub; the choice can be changed in the hub later. */
@@ -26,59 +29,62 @@ export class ClassSelectScene extends Phaser.Scene {
     gameEvents.emit('music', { track: 'hub' });
     this.input.setDefaultCursor('default');
     const current = getSession().profile.classId;
-    this.add.text(24, 20, 'CHOOSE A CLASS', { fontFamily: FONT, fontSize: '22px', color: BRIGHT });
-    this.add.text(24, 54, 'Click a class or press its number. You can change class in the hub between stages.', {
-      fontFamily: FONT,
-      fontSize: '13px',
-      color: DIM,
+    this.add.image(0, 0, stageThumbnail(this, 'level3', GAME_WIDTH / 2, GAME_HEIGHT / 2)).setOrigin(0, 0).setDisplaySize(GAME_WIDTH, GAME_HEIGHT);
+    scrim(this, 0.62);
+    label(this, 28, 18, 'Choose a class', { size: 28, display: true, bold: true });
+    label(this, 28, 54, 'Weapons, spirits, and level carry over. Change class in the hub any time.', { size: 15, color: TEXT.soft });
+
+    classIds.forEach((id, index) => this.card(id, index, id === current));
+  }
+
+  private card(id: string, index: number, current: boolean): void {
+    const def = classDefs[id]!;
+    const x = 28 + index * (CARD_WIDTH + 14);
+    const y = 88;
+    const tint = CLASS_LIGHT[id] ?? INK.spirit;
+    const g = this.add.graphics();
+    const glow = this.add.image(x + CARD_WIDTH / 2, y + 100, 'glow').setTint(tint).setBlendMode(Phaser.BlendModes.ADD).setScale(2.1, 1.7);
+    const draw = (hot: boolean): void => {
+      g.clear();
+      drawPanel(g, x, y, CARD_WIDTH, CARD_HEIGHT, { alpha: 0.9, line: hot || current ? tint : INK.line, lineAlpha: 1, lineWidth: hot ? 2 : 1, cut: 16 });
+      glow.setAlpha(hot ? 0.75 : 0.42);
+    };
+    draw(false);
+
+    const look = artKeys.character(id);
+    const scale = displayScale(look) * 2.5;
+    const feet = y + 184;
+    this.add.image(x + CARD_WIDTH / 2, feet, 'shadow').setDisplaySize(110, 16);
+    const hero = this.add.sprite(x + CARD_WIDTH / 2, feet, look, 0).setOrigin(0.5, 1).setScale(scale).play(`${look}-idle`);
+    const favourite = def.affinity.archetypes[0]!;
+    const gunKey = artKeys.weapon(favourite, 'kinetic');
+    const hand = { x: x + CARD_WIDTH / 2 - 4, y: feet - 39 * 2.5 };
+    this.add.image(hand.x, hand.y, gunKey).setOrigin(0, 0.5).setScale(displayScale(gunKey) * 2.5).setRotation(0.12);
+    this.add.image(hand.x, hand.y, artKeys.arm(id)).setOrigin(4.5 / 22, 0.5).setScale(scale).setRotation(0.12);
+
+    keycap(this, x + 12, y + 12, `${index + 1}`, 13);
+    if (current) label(this, x + CARD_WIDTH - 22, y + 14, 'Current', { size: 13, bold: true, color: TEXT.spirit, origin: [1, 0] });
+
+    const left = x + 16;
+    const wrap = CARD_WIDTH - 32;
+    label(this, left, y + 192, def.name, { size: 25, display: true, bold: true });
+    label(this, left, y + 222, def.summary, { size: 14, color: TEXT.soft, wrap });
+    let row = y + 262;
+    const fact = (name: string, text: string): void => {
+      label(this, left, row, name, { size: 13, bold: true, color: css(tint) });
+      row += label(this, left + 62, row, text, { size: 13, wrap: wrap - 62 }).height + 6;
+    };
+    fact('Passive', def.passiveText);
+    const archetypes = def.affinity.archetypes.map((a) => weaponData.archetypes[a]?.label ?? a).join(', ');
+    fact('Weapons', `${archetypes}: +${Math.round(def.affinity.damage * 100)}% damage`);
+    fact('Shift', `${def.ability.name}. ${def.ability.description} ${Math.round(def.ability.cooldownMs / 1000)}s cooldown.`);
+
+    hotspot(this, x, y, CARD_WIDTH, CARD_HEIGHT, () => this.choose(id), (hot) => {
+      draw(hot);
+      hero.play(`${look}-${hot ? 'run' : 'idle'}`);
     });
-
-    classIds.forEach((id, index) => {
-      const def = classDefs[id]!;
-      const x = 24 + index * (COLUMN_WIDTH + 12);
-      const wrap = { width: COLUMN_WIDTH - 70 };
-      const panel = this.add.graphics();
-      panel.fillStyle(id === current ? 0x1c2233 : 0x141824).fillRect(x, 92, COLUMN_WIDTH, 380);
-      panel.lineStyle(1, id === current ? 0x4cc9f0 : 0x2a3042).strokeRect(x, 92, COLUMN_WIDTH, 380);
-
-      // The class character, idling in the corner of its panel.
-      const look = artKeys.character(id);
-      this.add.sprite(x + COLUMN_WIDTH - 34, 140, look, 0).setScale(1.25 * displayScale(look)).play(`${look}-idle`);
-
-      let y = 108;
-      const line = (text: string, color: string, size = 13, gap = 10): void => {
-        const label = this.add.text(x + 12, y, text, { fontFamily: FONT, fontSize: `${size}px`, color, wordWrap: wrap });
-        y += label.height + gap;
-      };
-      line(`${index + 1}  ${def.name}${id === current ? '  (current)' : ''}`, BRIGHT, 20, 12);
-      line(def.summary, DIM);
-      line('PASSIVE', DIM, 12, 4);
-      line(def.passiveText, BRIGHT);
-      line('FAVOURED WEAPONS', DIM, 12, 4);
-      const archetypes = def.affinity.archetypes.map((a) => weaponData.archetypes[a]?.label ?? a).join(', ');
-      line(`${archetypes}: +${Math.round(def.affinity.damage * 100)}% damage`, BRIGHT);
-      line(`ABILITY (Shift)  ${def.ability.name}`, DIM, 12, 4);
-      line(`${def.ability.description} ${Math.round(def.ability.cooldownMs / 1000)}s cooldown.`, BRIGHT);
-
-      this.add
-        .text(x + 12, 428, `Choose ${def.name}`, {
-          fontFamily: FONT,
-          fontSize: '14px',
-          color: BRIGHT,
-          backgroundColor: '#2a3042',
-          padding: { x: 10, y: 7 },
-        })
-        .setInteractive({ useHandCursor: true })
-        .on('pointerdown', () => this.choose(id));
-      const key = DIGIT_KEYS[index];
-      if (key) this.input.keyboard?.on(`keydown-${key}`, () => this.choose(id));
-    });
-
-    this.add.text(GAME_WIDTH / 2, 500, 'Your weapons, spirits, level, and progress stay the same whichever class you play.', {
-      fontFamily: FONT,
-      fontSize: '13px',
-      color: '#586179',
-    }).setOrigin(0.5, 0);
+    const key = DIGIT_KEYS[index];
+    if (key) this.input.keyboard?.on(`keydown-${key}`, () => this.choose(id));
   }
 
   private choose(classId: string): void {

@@ -18,6 +18,7 @@ import {
   type SpiritSlot,
 } from '../systems/spirits';
 import { ELEMENT_COLOR, css } from '../ui/elementColors';
+import { INK, TEXT, button, creatureKey, drawBar, elementTag, fitImage, gem, heading, label, panel, screenHeader, scrim, spiritTile } from '../ui/kit';
 import { capitalize } from '../ui/rarity';
 import { useDetailCamera } from '../ui/detailCamera';
 
@@ -29,12 +30,11 @@ export interface SpiritsSceneData {
   onClose: (spirits: SpiritCollection) => void;
 }
 
-const FONT = 'monospace';
-const DIM = '#9aa4bf';
-const BRIGHT = '#e6ebf5';
-const FAINT = '#586179';
-const LEFT_X = 24;
-const DETAIL_X = 500;
+const LEFT_X = 28;
+const LEFT_W = 414;
+const DETAIL_X = 462;
+const TILE_SIZE = 46;
+const COLUMNS = 8;
 const DIGIT_KEYS = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE'];
 
 /** Spirits screen, shown over the paused level: slots, attunement, collection, and details. */
@@ -118,143 +118,138 @@ export class SpiritsScene extends Phaser.Scene {
 
   private render(): void {
     this.children.removeAll(true);
-    this.add.graphics().fillStyle(0x0b0d14, 1).fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.label(LEFT_X, 16, 'SPIRITS', BRIGHT, 20);
-    const hint = this.canEquip
-      ? 'Click a spirit to inspect · number keys equip to a slot · U unequip · C or Esc close'
-      : 'Spirits can be swapped only at a checkpoint · C or Esc close';
-    this.label(LEFT_X, 46, hint, this.canEquip ? DIM : '#ffd166', 13);
+    scrim(this, 1);
+    screenHeader(this, 'Spirits', [['U', 'unequip'], ['ESC', 'close']]);
 
-    let y = 84;
-    this.label(LEFT_X, y, 'SLOTS', DIM, 13);
-    y += 22;
-    this.slots().forEach((slot, index) => {
-      const familyId = this.spirits.equipped[slot.key];
-      const spirit = this.spirits.spirits.find((s) => s.familyId === familyId);
-      const kind = slot.element ?? 'Any';
-      this.label(LEFT_X, y, `${index + 1}`, DIM, 14);
-      this.label(LEFT_X + 22, y, kind, slot.element ? css(ELEMENT_COLOR[slot.element]) : DIM, 14);
-      if (spirit) this.spiritRow(LEFT_X + 100, y, spirit);
-      else this.label(LEFT_X + 100, y, 'empty', FAINT, 14);
-      if (index === 0) this.label(LEFT_X + 330, y, 'ability slot', FAINT, 12);
-      y += 23;
+    let y = 72;
+    heading(this, LEFT_X, y, 'Slots', LEFT_W, this.canEquip ? 'the first one gives your right-click ability' : 'can only be changed at a checkpoint');
+    y += 24;
+    const slots = this.slots();
+    const step = TILE_SIZE + 6;
+    slots.forEach((slot, index) => {
+      const spirit = this.spirits.spirits.find((s) => s.familyId === this.spirits.equipped[slot.key]);
+      const x = LEFT_X + (index % COLUMNS) * step;
+      const sy = y + Math.floor(index / COLUMNS) * step;
+      this.tile(x, sy, spirit, slot.element);
+      label(this, x + 5, sy + 2, `${index + 1}`, { size: 11, display: true, color: TEXT.soft, edge: true });
     });
+    y += Math.ceil(slots.length / COLUMNS) * step + 8;
 
-    y += 10;
-    this.label(LEFT_X, y, 'ATTUNEMENT  captures toward the next slot of each element', DIM, 13);
-    y += 21;
+    heading(this, LEFT_X, y, 'Attunement', LEFT_W, 'captures toward a new slot for each element');
+    y += 24;
     ELEMENTS.forEach((element, index) => {
       const progress = nextAttunement(this.spirits, element, balance);
-      const text = progress ? `${element} ${progress.have}/${progress.need}` : `${element} max`;
-      this.label(LEFT_X + (index % 3) * 150, y + Math.floor(index / 3) * 20, text, css(ELEMENT_COLOR[element]), 13);
+      const w = (LEFT_W - 32) / 3;
+      const x = LEFT_X + (index % 3) * (w + 16);
+      const ry = y + Math.floor(index / 3) * 31;
+      elementTag(this, x, ry, element);
+      label(this, x + w, ry, progress ? `${progress.have}/${progress.need}` : 'Max', { size: 13, display: true, color: TEXT.soft, origin: [1, 0] });
+      drawBar(this.add.graphics(), x, ry + 20, w, 4, progress ? progress.have / progress.need : 1, ELEMENT_COLOR[element], INK.raised, 1);
     });
+    y += 72;
 
-    y += 52;
-    this.label(LEFT_X, y, `COLLECTION  ${this.spirits.spirits.length} captured`, DIM, 13);
-    y += 22;
+    heading(this, LEFT_X, y, 'Collection', LEFT_W, `${this.spirits.spirits.length} captured`);
+    y += 24;
     if (this.spirits.spirits.length === 0) {
-      this.label(LEFT_X, y, 'None yet. Bring a creature to zero health,', FAINT, 14);
-      this.label(LEFT_X, y + 20, 'then press F beside it to capture its spirit.', FAINT, 14);
+      label(this, LEFT_X, y + 4, 'None yet. Bring a creature to zero health, then press F beside it to capture its spirit.', { size: 15, color: TEXT.soft, wrap: LEFT_W });
     }
-    const rows = Math.max(1, Math.floor((GAME_HEIGHT - 44 - y) / 23));
     this.spirits.spirits.forEach((spirit, index) => {
-      this.spiritRow(LEFT_X + Math.floor(index / rows) * 230, y + (index % rows) * 23, spirit);
+      this.tile(LEFT_X + (index % COLUMNS) * step, y + Math.floor(index / COLUMNS) * step, spirit, null);
     });
 
     this.renderDetails();
-    if (this.message) this.label(LEFT_X, GAME_HEIGHT - 28, this.message, '#ffd166', 14);
+    if (this.message) label(this, LEFT_X, GAME_HEIGHT - 34, this.message, { size: 14, bold: true, color: TEXT.gold });
+  }
+
+  private tile(x: number, y: number, spirit: Spirit | undefined, slotElement: SpiritSlot['element']): void {
+    if (!spirit) {
+      spiritTile(this, x, y, TILE_SIZE, null, { slotElement });
+      return;
+    }
+    const element = getFamily(spirit.familyId).elements[0]!;
+    spiritTile(this, x, y, TILE_SIZE, { familyId: spirit.familyId, element, boss: spirit.perkMult > 1 }, {
+      selected: spirit.familyId === this.selectedId,
+      onClick: () => {
+        this.selectedId = spirit.familyId;
+        this.message = '';
+        this.render();
+      },
+    });
+    label(this, x + TILE_SIZE - 4, y + TILE_SIZE - 2, `${levelOf(spirit, balance)}`, { size: 11, display: true, origin: [1, 1], edge: true });
   }
 
   private renderDetails(): void {
-    this.add.graphics().lineStyle(1, 0x2a3042).lineBetween(DETAIL_X - 20, 84, DETAIL_X - 20, GAME_HEIGHT - 50);
+    const x = DETAIL_X;
+    const w = GAME_WIDTH - 28 - x;
+    panel(this, x, 72, w, GAME_HEIGHT - 100, { alpha: 1, cut: 16 });
     const spirit = this.spirits.spirits.find((s) => s.familyId === this.selectedId);
     if (!spirit) {
-      this.label(DETAIL_X, 106, 'Select a spirit to see what it gives you.', DIM, 14);
+      label(this, x + 24, 100, 'Select a spirit to see what it gives you.', { size: 15, color: TEXT.soft });
       return;
     }
     const family = getFamily(spirit.familyId);
     const stage = stageOf(spirit, family, balance);
     const level = levelOf(spirit, balance);
-    const color = css(ELEMENT_COLOR[family.elements[0]!]);
+    const element = family.elements[0]!;
+    const colour = ELEMENT_COLOR[element];
+    const isBoss = spirit.perkMult > 1;
 
-    this.label(DETAIL_X, 84, spiritName(spirit, family, balance), color, 20);
-    const boss = spirit.perkMult > 1 ? ' · boss spirit' : '';
-    this.label(DETAIL_X, 112, `Stage ${stage} · Lv ${level} · ${family.elements.join('/')} · ${family.role} · ${capitalize(family.rarity)}${boss}`, DIM, 13);
+    const g = this.add.graphics();
+    g.fillGradientStyle(colour, colour, colour, colour, 0.06, 0.34, 0, 0.1).fillRect(x + 1, 73, w - 18, 120);
+    this.add.image(x + w - 92, 132, 'glow').setTint(colour).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.55).setScale(1.3);
+    const key = creatureKey(this, spirit.familyId, isBoss);
+    if (key) fitImage(this, key, x + w - 92, 132, 148, 104);
+    else gem(this, x + w - 92, 132, 26, colour);
+
+    label(this, x + 20, 82, spiritName(spirit, family, balance), { size: 25, display: true, bold: true, color: css(colour) });
+    label(this, x + 20, 115, `Level ${level}, stage ${stage} of 3`, { size: 15, bold: true });
+    label(this, x + 20, 135, `${capitalize(family.rarity)} ${family.role.toLowerCase()}${isBoss ? ', boss spirit' : ''}`, { size: 14, color: TEXT.soft });
+    let tagX = x + 20;
+    for (const each of family.elements) tagX += elementTag(this, tagX, 157, each, 14) + 14;
+
     // Lore where it has been written; the real species it is based on otherwise.
     const lore = loreFor(spiritName(spirit, family, balance));
-    this.add.text(DETAIL_X, 131, lore ?? `Based on: ${family.inspiration}`, {
-      fontFamily: FONT,
-      fontSize: '12px',
-      color: FAINT,
-      fontStyle: lore ? 'italic' : 'normal',
-      wordWrap: { width: 430 },
-    });
-    this.label(DETAIL_X, 165, growthLine(spirit, family), DIM, 13);
+    let y = 200;
+    y += label(this, x + 20, y, lore ?? `Based on: ${family.inspiration}`, { size: 14, color: TEXT.soft, wrap: w - 40 }).height + 4;
+    y += label(this, x + 20, y, growthLine(spirit, family), { size: 13, color: TEXT.faint, wrap: w - 40 }).height + 10;
 
-    let y = 190;
     const stats = spiritStats(spirit, family, balance);
+    const most = Math.max(...SPIRIT_STATS.map((stat) => stats[stat]));
+    const half = (w - 62) / 2;
     SPIRIT_STATS.forEach((stat, index) => {
-      const x = DETAIL_X + (index % 2) * 210;
-      const rowY = y + Math.floor(index / 2) * 19;
-      this.label(x, rowY, capitalize(stat), DIM, 13);
-      this.label(x + 80, rowY, `${Math.round(stats[stat])}`, BRIGHT, 13);
+      const sx = x + 20 + (index % 2) * (half + 22);
+      const sy = y + Math.floor(index / 2) * 27;
+      label(this, sx, sy, capitalize(stat), { size: 13, color: TEXT.soft });
+      label(this, sx + half, sy, `${Math.round(stats[stat])}`, { size: 13, display: true, origin: [1, 0] });
+      drawBar(this.add.graphics(), sx, sy + 18, half, 3, stats[stat] / most, colour, INK.raised, 1);
     });
+    y += 62;
 
-    y += 48;
-    this.label(DETAIL_X, y, 'WHEN EQUIPPED', DIM, 13);
-    y += 20;
-    for (const line of perkLines(spirit, family)) {
-      this.label(DETAIL_X, y, line, BRIGHT, 13);
-      y += 18;
-    }
+    heading(this, x + 20, y, 'When equipped', w - 40);
+    y += 22;
+    perkLines(spirit, family).forEach((line, index, all) => {
+      const last = index === all.length - 1;
+      label(this, x + 20 + (last ? 0 : (index % 2) * (half + 22)), y + Math.floor(index / 2) * 18, line, { size: 13 });
+    });
+    y += 80;
 
-    y += 8;
     const [abilityName, abilityText] = family.ability.split(':').map((part) => part.trim());
     const effect = balance.abilities.byRole[family.role] ?? '';
-    this.label(DETAIL_X, y, `ABILITY  ${abilityName}`, DIM, 13);
-    y += 20;
-    const effectText = capitalize(EFFECT_TEXT[effect] ?? effect);
-    this.add.text(DETAIL_X, y, `${effectText}. Right click to use while this spirit is in slot 1.\nLore: ${abilityText}.`, {
-      fontFamily: FONT,
-      fontSize: '12px',
-      color: FAINT,
-      wordWrap: { width: 430 },
-    });
+    heading(this, x + 20, y, abilityName ?? 'Ability', w - 40);
+    label(this, x + 20, y + 20, `In slot 1, right click ${EFFECT_TEXT[effect] ?? effect}. ${capitalize(abilityText ?? '')}.`, { size: 13, color: TEXT.soft, wrap: w - 40 });
 
     if (!this.canEquip) return;
-    const buttonY = GAME_HEIGHT - 62;
-    let x = DETAIL_X;
+    const by = GAME_HEIGHT - 68;
+    const equipped = slotOf(this.spirits, spirit.familyId) !== null;
+    const room = x + w - 20 - (equipped ? 104 : 0);
+    let bx = x + 20;
     this.slots().forEach((slot, index) => {
       if (slot.element !== null && !family.elements.includes(slot.element)) return;
-      if (x > GAME_WIDTH - 170) return;
-      this.button(x, buttonY, `Slot ${index + 1}`, () => this.equipToSlotIndex(index));
-      x += 84;
+      if (bx + 78 > room) return;
+      button(this, bx, by, 78, 30, 'Slot', () => this.equipToSlotIndex(index), { key: `${index + 1}`, size: 13 });
+      bx += 84;
     });
-    if (slotOf(this.spirits, spirit.familyId) !== null) this.button(x, buttonY, 'Unequip', () => this.unequipSelected());
-  }
-
-  private spiritRow(x: number, y: number, spirit: Spirit): void {
-    const family = getFamily(spirit.familyId);
-    const selected = spirit.familyId === this.selectedId;
-    const name = `${selected ? '>' : ' '} ${spiritName(spirit, family, balance)}  Lv ${levelOf(spirit, balance)}`;
-    const text = this.label(x, y, name, css(ELEMENT_COLOR[family.elements[0]!]), 14);
-    if (selected) text.setBackgroundColor('#1c2233');
-    text.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
-      this.selectedId = spirit.familyId;
-      this.message = '';
-      this.render();
-    });
-  }
-
-  private button(x: number, y: number, text: string, action: () => void): void {
-    this.add
-      .text(x, y, text, { fontFamily: FONT, fontSize: '13px', color: BRIGHT, backgroundColor: '#2a3042', padding: { x: 8, y: 6 } })
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', action);
-  }
-
-  private label(x: number, y: number, text: string, color: string, size: number): Phaser.GameObjects.Text {
-    return this.add.text(x, y, text, { fontFamily: FONT, fontSize: `${size}px`, color });
+    if (equipped) button(this, x + w - 116, by, 96, 30, 'Unequip', () => this.unequipSelected(), { key: 'U', size: 13 });
   }
 }
 
@@ -273,8 +268,8 @@ function growthLine(spirit: Spirit, family: CreatureFamily): string {
   const stage = stageOf(spirit, family, balance);
   const toNext = balance.growth.perLevel - (spirit.growth % balance.growth.perLevel);
   const levelText = level >= balance.growth.maxLevel ? 'Max level' : `${Number(toNext.toFixed(1))} growth to Lv ${level + 1}`;
-  if (stage === 3) return `${levelText} · fully evolved`;
-  return `${levelText} · becomes ${family.stages[stage]} at Lv ${family.evolvesAt[stage - 1]}`;
+  if (stage === 3) return `${levelText}, fully evolved`;
+  return `${levelText}, becomes ${family.stages[stage]} at Lv ${family.evolvesAt[stage - 1]}`;
 }
 
 /** What this one spirit contributes when equipped. */
@@ -282,9 +277,12 @@ function perkLines(spirit: Spirit, family: CreatureFamily): string[] {
   const stats = spiritStats(spirit, family, balance);
   const p = balance.perks;
   return [
-    `+${pct(stats.power * p.damagePerPower)} weapon damage    +${pct(stats.focus * p.critPerFocus)} crit chance`,
-    `+${pct(stats.agility * p.speedPerAgility)} move speed      -${pct(stats.agility * p.reloadPerAgility)} reload time`,
-    `+${Number((stats.vitality * p.hpPerVitality).toFixed(2))} max health      -${pct(stats.focus * p.cooldownPerFocus)} ability cooldown`,
+    `+${pct(stats.power * p.damagePerPower)} weapon damage`,
+    `+${pct(stats.focus * p.critPerFocus)} crit chance`,
+    `+${pct(stats.agility * p.speedPerAgility)} move speed`,
+    `-${pct(stats.agility * p.reloadPerAgility)} reload time`,
+    `+${Number((stats.vitality * p.hpPerVitality).toFixed(2))} max health`,
+    `-${pct(stats.focus * p.cooldownPerFocus)} ability cooldown`,
     `+${pct(p.affinityDamage)} damage with ${family.elements.join(' and ')} weapons`,
   ];
 }
