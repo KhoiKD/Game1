@@ -82,18 +82,22 @@ export class Library {
     return t;
   }
 
-  /** Every picture, for sending to the graphics card before play starts. */
-  pictures(): THREE.Texture[] {
-    return [...this.textures.values(), this.surfaceColor, this.surfaceNormal];
+  /** Pictures to send to the graphics card before play starts: everything but the sculpts named in `later`. */
+  pictures(later: readonly string[]): THREE.Texture[] {
+    const wait = new Set(later.flatMap((name) => ['color', 'normal', 'orm'].map((part) => `${name}_${part}`)));
+    return [...[...this.textures].filter(([name]) => !wait.has(name)).map(([, t]) => t), this.surfaceColor, this.surfaceNormal];
   }
 
-  async load(base: string, progress: (done: number, total: number) => void, only?: { sculpts?: readonly string[]; world?: boolean }): Promise<void> {
+  async load(base: string, progress: (done: number, total: number) => void, only?: { sculpts?: readonly string[]; world?: boolean; lean?: boolean }): Promise<void> {
     const sculpts = only?.sculpts ?? SCULPTS;
     const world = only?.world ?? true;
     const jobs: (() => Promise<void>)[] = [];
     const images = new THREE.TextureLoader();
     const texture = async (name: string, srgb: boolean, repeat = false): Promise<THREE.Texture> => {
-      const t = await images.loadAsync(`${base}${name}.webp`);
+      const t: THREE.Texture = await images.loadAsync(`${base}${name}.webp`);
+      const { width, height } = t.image as HTMLImageElement;
+      // At half size a picture takes a quarter of the memory. Alpha carries light, not transparency, so it must not touch the colour.
+      if (only?.lean && width > 1024) t.image = await createImageBitmap(t.image as HTMLImageElement, { resizeWidth: width / 2, resizeHeight: height / 2, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
       t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       t.flipY = false;
       t.anisotropy = 8;

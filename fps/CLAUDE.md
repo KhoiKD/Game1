@@ -55,6 +55,7 @@ fps/src/
 - Creature animation is worked out live from `Pose`, never recorded. Feet use `creature.ground`; hits call `creature.knock`; `pose.move` names the attack, so each one winds up in its own way. Heavy creatures report where their feet land in `creature.falls`. All creature skins share one shader, so a new kind cannot stall a fight while it compiles.
 - Copies that only throw shadows are drawn into the shadow map and skipped in the picture (`shadowOnly`). Keep the picture under about 6 million triangles on high and 3.5 million on low, shadows included.
 - The end of the valley is scorched by position, not by separate art: `scorchAt` in `gfx/surfaces.ts` burns stone and bark past about z = -240, and `View.follow` thickens the haze and dims the sky there.
+- Pictures are loaded at half size on graphics cards that share the computer's memory (`lean()` in `main.ts`), unless detail is set to High. All art at full size takes about 1.2 GB of graphics memory; at half size, about 0.5 GB.
 - Never hide a light or add one during play: a change in the number of lights rebuilds every shader. Set its intensity to zero instead.
 - The water is only drawn. It mirrors whatever is on the `MIRRORED` layer.
 - The bare ground is lowered behind the scanned cliffs only as drawn; the height the player walks on comes from `rules/valley.ts` alone.

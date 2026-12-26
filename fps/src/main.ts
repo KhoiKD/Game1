@@ -7,7 +7,7 @@ import { loadSave, newSave, storeSave, type FpsSave } from './game/save';
 import type { Foe } from './game/foe';
 import { ELEMENT_COLOR, STATUS_COLOR } from '../../src/ui/elementColors';
 import { activeStatuses } from '../../src/systems/status';
-import { prepareArms } from './gfx/arms';
+import { ARMS, prepareArms } from './gfx/arms';
 import { Effects } from './gfx/effects';
 import { Hand } from './gfx/hand';
 import type { RigMaterial } from './gfx/rigs';
@@ -91,7 +91,9 @@ class App {
     this.hand.update(1 / 60, view.camera, view.handCamera, this.effects.muzzle);
     await view.renderer.compileAsync(view.scene, view.camera);
     await view.renderer.compileAsync(view.handScene, view.handCamera);
-    for (const texture of library.pictures()) view.renderer.initTexture(texture);
+    // Weapons the player does not carry yet are sent when they are first seen.
+    const carried = new Set(game.weapons.map((w) => ARMS[w.archetype]!.sculpt));
+    for (const texture of library.pictures(Object.values(ARMS).map((a) => a.sculpt).filter((name) => !carried.has(name)))) view.renderer.initTexture(texture);
     this.drift();
     view.render(1 / 60);
     this.openTitle();
@@ -498,6 +500,17 @@ class App {
 
 const touchOnly = (): boolean => window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches;
 
+/** Whether this graphics card shares the computer's own memory, or the player has asked for low detail. Such machines get half-size pictures. */
+function lean(): boolean {
+  const { detail } = loadSettings();
+  if (detail === 'low' || detail === 'high') return detail === 'low';
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const info = gl?.getExtension('WEBGL_debug_renderer_info');
+  const name = gl && info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
+  gl?.getExtension('WEBGL_lose_context')?.loseContext();
+  return /intel(?!.*arc)|uhd|iris|hd graphics|vega \d\b|radeon\(tm\) graphics|swiftshader|llvmpipe|mali|adreno/i.test(name);
+}
+
 async function boot(): Promise<void> {
   const screens = new Screens(document.getElementById('screen')!, () => {});
   screens.loading('Growing the valley…');
@@ -508,7 +521,7 @@ async function boot(): Promise<void> {
     return;
   }
   try {
-    await library.load('art/', (done, total) => screens.progress(done / total));
+    await library.load('art/', (done, total) => screens.progress(done / total), { lean: lean() });
   } catch (error) {
     console.error(error);
     screens.loading('The art for this level did not finish loading. Check your connection and reload the page.');

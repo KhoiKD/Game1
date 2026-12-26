@@ -489,7 +489,8 @@ void main() {
     this.updateBind();
     this.updatePods();
     for (const [id, group] of this.caches) {
-      group.visible = !game.hasCache(id);
+      // Out of sight, a weapon's pictures need not be on the graphics card.
+      group.visible = !game.hasCache(id) && Math.abs(group.position.z - eye.z) < 60;
       const gun = group.userData.gun as THREE.Object3D;
       gun.rotation.y = sharedTime.value * 0.7;
       gun.position.y = 0.55 + Math.sin(sharedTime.value * 1.4) * 0.06;
