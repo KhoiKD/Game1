@@ -5,9 +5,9 @@ A spin-off of the side-scroller: the same creatures, weapons, and spirit rules, 
 The repo's `../CLAUDE.md` still applies: IP rules, working agreement, conventions. Phaser, sprite, tilemap, and side-scroller scene notes do not.
 
 ## Status
-**This branch is a showcase.** The app plays only the Overlook and the Bramble Shelf fight, rebuilt with scanned surfaces, sculpted and jointed creatures, and new lighting, and ends the run at the Narrows. `new Game(save, seed, true)` sets this up; without the flag `Game` still holds the whole of Thornway, which is what `tests/fps-game.test.ts` plays. To bring the rest of the valley up to this level: dress it past `DRESSED_Z`, sculpt Acornet and Komodrake, and sculpt the other six weapon types.
+All of Thornway is playable from the Overlook to Komodrake at the Kiln, with scanned surfaces, sculpted and jointed creatures, and all seven weapon types sculpted. It needs playtesting on a real graphics card: speed and feel have only been checked in software rendering.
 
-It needs playtesting on a real graphics card: speed and feel have only been checked in software rendering. Not built: Brinemere, Duskhollow, the hub, higher tiers, gamepad, touch.
+Not built: Brinemere, Duskhollow, the hub, higher tiers, gamepad, touch.
 
 ## IP
 Genre feel only. No Halo or Destiny names, silhouettes, symbols, sounds, HUD layouts, or story. In particular: no ring-shaped worlds or white spheres in the sky, no visored supersoldiers, no faceted loot balls.
@@ -31,10 +31,12 @@ fps/src/
     view, post    #   renderer, lights, and the picture pipeline (contact shade, light shafts, bloom, grade)
     surfaces      #   materials made from scans and tiling surfaces; leaf light
     landscape, cliffs, flora, scatter, ruins, sky
+    water, kiln   #   the flooded court with its mirror image; the furnace mouth, its light, and the smoke
     rigs          #   sculpted creatures: skeletons, foot placement, springs, hit reactions, dissolves
-    carbine, hand #   the sculpted carbine, its reload, and how the weapon moves
-    effects, debris
-    creatures, guns, sculpt, materials   # the simple code-built models everything else still uses
+    creatures     #   what the game may ask of a creature's model
+    arms, hand    #   the seven sculpted weapon types, their reloads, and how the weapon in hand moves
+    effects, debris, materials
+    sculpt        #   small shapes built at run time (loot pods, checkpoint cores)
   ui/           # hud (canvas), screens (menus), style.css
   audio/        # sound (event to recipe), score (music)
 ```
@@ -47,10 +49,14 @@ fps/src/
 - Every attack that can hurt has a wind-up (`game.telegraph`), at least 0.4 s before it can land.
 - Fixed 60 Hz steps. Rendering interpolates the player and shots.
 - **Art comes from three places:** original sculpts described in code (`tools/art/*.py`, baked into `fps/public/art/`), CC0 scans from Poly Haven for rock, soil, bark, plants, and sky, and shapes built at run time. Every scan is listed in `ASSETS.md`. Sounds are all made in code. See `tools/art/README.md` to rebuild any of it.
-- A new creature needs a model (a sculpt with a rig in `gfx/rigs.ts`, or a simple one in `gfx/creatures.ts`), a behavior in `game/brains.ts`, and a spawn in `rules/valley.ts`. Sculpt a mouth open: teeth that touch the other jaw fuse with it.
-- Without the art library (in tests), `buildCreature` falls back to the simple models, so `Game` never needs a browser.
-- Creature animation is worked out live from `Pose`, never recorded. Feet use `creature.ground`; hits call `creature.knock`. All creature skins share one shader, so a new kind cannot stall a fight while it compiles.
+- A new creature needs a sculpt with a rig in `gfx/rigs.ts`, a behavior in `game/brains.ts`, and a spawn in `rules/valley.ts`. Sculpt a mouth open: teeth that touch the other jaw fuse with it.
+- `Game` needs the creatures' shapes, because hits are judged against the posed models. Tests load them with `loadShapes()` from `tests/fps-art.ts`; pictures stay blank there, so no browser is needed.
+- A new weapon type needs a sculpt in `tools/art/weapons.py` (grip at the origin, bones `cell`, `bolt`, and `trigger`) and an entry in `ARMS`. New weapons of an existing type need nothing: the glaze on the clay follows the element.
+- Creature animation is worked out live from `Pose`, never recorded. Feet use `creature.ground`; hits call `creature.knock`; `pose.move` names the attack, so each one winds up in its own way. Heavy creatures report where their feet land in `creature.falls`. All creature skins share one shader, so a new kind cannot stall a fight while it compiles.
 - Copies that only throw shadows are drawn into the shadow map and skipped in the picture (`shadowOnly`). Keep the picture under about 6 million triangles on high and 3.5 million on low, shadows included.
+- The end of the valley is scorched by position, not by separate art: `scorchAt` in `gfx/surfaces.ts` burns stone and bark past about z = -240, and `View.follow` thickens the haze and dims the sky there.
+- Never hide a light or add one during play: a change in the number of lights rebuilds every shader. Set its intensity to zero instead.
+- The water is only drawn. It mirrors whatever is on the `MIRRORED` layer.
 - The bare ground is lowered behind the scanned cliffs only as drawn; the height the player walks on comes from `rules/valley.ts` alone.
 - Shaders: anything raised to a power must not go below zero (it shows as black specks).
 
@@ -60,4 +66,4 @@ fps/src/
 - Binding a creature also refills the shield.
 - A second wave bursts from the ground in each fight, and brambles block the way until the fight is won.
 - Q is the class ability, E the spirit ability, right click aims.
-- The save key is `tamerunner-fps-save`; the showcase uses `tamerunner-showcase-save`.
+- The save key is `tamerunner-fps-save`.

@@ -272,6 +272,10 @@ export function buildValley(): Valley {
   round('monolith', -21, -134, 1.7, 13);
   round('monolith', 23, -118, 1.5, 10);
   round('stump', -3, -119, 0.9, 1.4);
+  tree(1, -106, -0.9);
+  tree(-1, -118, -0.9);
+  tree(1, -141, -0.9);
+  tree(-1, -149, -0.9);
 
   // --- Rootgate: a ring of standing stones.
   for (let i = 0; i < 9; i++) {
@@ -286,6 +290,10 @@ export function buildValley(): Valley {
   round('rock', 1, -216, 2, 1.7);
   round('rock', -21, -196, 2.6, 3);
   round('rock', 22, -204, 2.4, 2.6);
+  tree(1, -174, -0.9);
+  tree(-1, -183, -0.9);
+  tree(1, -194, -0.9);
+  tree(-1, -219, -0.9);
 
   // --- The way down to the Kiln. Its gate stays open until the fight behind it starts.
   const gate = barrier('bramble-kiln', -253);
@@ -301,6 +309,11 @@ export function buildValley(): Valley {
   box('wall', -10, -299, 4.6, 1.5, 1, -0.6);
   box('wall', 11, -300, 4.6, 1.5, 1, 0.6);
   round('rock', 0, -314, 3, 3.2);
+  tree(-1, -258, -0.9);
+  tree(1, -262, -0.9);
+  tree(1, -286, -0.9);
+  tree(-1, -301, -0.9);
+  tree(1, -316, -0.9);
 
   const spawn = (id: string, kind: string, off: number, z: number, wave: 1 | 2): Spawn => ({ id, kind, x: centreX(z) + off, z, wave });
   const areas: Area[] = [

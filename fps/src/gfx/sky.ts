@@ -14,7 +14,7 @@ export function createSky(): THREE.Mesh {
     side: THREE.BackSide,
     depthWrite: false,
     depthTest: false,
-    uniforms: { uTime: sharedTime, uEnv: { value: 0 }, uSky: { value: library.sky } },
+    uniforms: { uTime: sharedTime, uEnv: { value: 0 }, uSky: { value: library.sky }, uSmoke: { value: 0 } },
     vertexShader: `
 varying vec3 vDir;
 void main() {
@@ -27,6 +27,7 @@ varying vec3 vDir;
 uniform sampler2D uSky;
 uniform float uTime;
 uniform float uEnv;
+uniform float uSmoke;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -89,6 +90,12 @@ void main() {
   }
   // Low air thickens into the valley's haze.
   col = mix(col, mix(vec3(0.24, 0.36, 0.37), vec3(1.15, 0.8, 0.5), pow(toSun, 4.0) * 0.7), exp(-up * 7.0) * 0.8);
+  if (uSmoke > 0.0) {
+    // Over the Kiln the sky is seen through drifting smoke, lit from below.
+    float drift = fbm(d.xz / (up + 0.35) * 1.6 + vec2(uTime * 0.012, 3.0 - uTime * 0.016));
+    vec3 pall = mix(vec3(0.42, 0.2, 0.11), vec3(0.13, 0.1, 0.095), smoothstep(0.0, 0.55, up)) * (0.7 + drift * 0.7) + vec3(0.9, 0.5, 0.25) * pow(toSun, 5.0) * 0.5;
+    col = mix(col, pall, uSmoke * clamp(0.5 + smoothstep(0.35, 0.65, drift) * 0.42 + exp(-up * 5.0) * 0.5, 0.0, 0.94));
+  }
   col += vec3(1.0, 0.8, 0.55) * (pow(toSun, 900.0) * 14.0 + pow(toSun, 60.0) * 0.7 + pow(toSun, 9.0) * 0.16);
   if (uEnv > 0.5) {
     // Light for the valley floor: cliffs hide the lowest sky, and the ground bounces green and brown.

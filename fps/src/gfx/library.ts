@@ -50,7 +50,10 @@ export function parseSculpt(buffer: ArrayBuffer): Pick<Sculpted, 'geometry' | 'f
   return { geometry, far, bones: head.bones };
 }
 
-export const SCULPTS = ['ant', 'twiglet', 'snapsprout', 'carbine', 'handR', 'handL', 'stones'] as const;
+export const SCULPTS = [
+  'ant', 'twiglet', 'snapsprout', 'acornet', 'quercor', 'komodrake',
+  'carbine', 'scatter', 'lantern', 'mortar', 'stinger', 'hook', 'cannon', 'handR', 'handL', 'stones',
+] as const;
 export const SCANS = ['namaqualand_cliff_02', 'coastal_cliff_02', 'rock_moss_set_01', 'root_cluster_01', 'dead_tree_trunk_02', 'tree_stump_01', 'dry_branches_medium_01', 'namaqualand_stones_01'] as const;
 export const PLANTS = ['fern_02', 'nettle_plant', 'weed_plant_02'] as const;
 /** The tiling surfaces, in the order they are stacked for the graphics card. */
@@ -77,6 +80,11 @@ export class Library {
     const t = this.textures.get(name);
     if (!t) throw new Error(`Library has no texture "${name}"`);
     return t;
+  }
+
+  /** Every picture, for sending to the graphics card before play starts. */
+  pictures(): THREE.Texture[] {
+    return [...this.textures.values(), this.surfaceColor, this.surfaceNormal];
   }
 
   async load(base: string, progress: (done: number, total: number) => void, only?: { sculpts?: readonly string[]; world?: boolean }): Promise<void> {

@@ -17,6 +17,9 @@ const MODEL_SCALE: Record<string, number> = {
   'ember-komodo': 1.25,
 };
 
+/** How many volleys a weakened boss still has in it. */
+export const LAST_VOLLEYS = 2;
+
 export type FoeMode = 'dormant' | 'emerging' | 'idle' | 'chase' | 'tell' | 'act' | 'rest' | 'weakened' | 'gone';
 
 /** One living creature: its state, not its decisions (those are in brains.ts). */
@@ -37,6 +40,8 @@ export class Foe {
   until = 0;
   /** What it is winding up or doing. */
   move = '';
+  /** The last attack it wound up, kept until the next so its follow-through looks right. */
+  stance = '';
   attackAt = 0;
   strikeAt = -1e9;
   hitAt = -1e9;
@@ -78,7 +83,7 @@ export class Foe {
     this.hp = this.maxHp = Math.max(1, stats.hp * (isBoss ? COMBAT.bossHp : COMBAT.enemyHp));
     const size = 'size' in stats ? stats.size : 1;
     this.scale = (MODEL_SCALE[family.id] ?? 1) * size;
-    this.creature = buildCreature(family.id, stats.creature.stage, isBoss);
+    this.creature = buildCreature(family.id, stats.creature.stage);
     this.creature.root.scale.setScalar(this.scale);
     const timing = captureTiming(family.rarity, isBoss, balance);
     this.bindMs = timing.bindMs;
@@ -110,6 +115,7 @@ export class Foe {
     this.since = now;
     this.until = now + forMs;
     this.move = move;
+    if (move) this.stance = move;
   }
 
   /** Puts the model where the creature is and in the right pose. Hit tests read the posed model. */
@@ -118,7 +124,8 @@ export class Foe {
     const sunk = this.mode === 'emerging' ? 1 - Math.min(1, (now - this.since) / 700) : 0;
     root.position.set(this.x, this.y - sunk * this.creature.height * this.scale, this.z);
     root.rotation.y = this.yaw;
-    const tell = this.mode === 'tell' ? Math.min(1, (now - this.since) / Math.max(1, this.until - this.since)) : 0;
+    const rising = this.stoodUp && this.volleysLeft === LAST_VOLLEYS;
+    const tell = this.mode === 'tell' ? Math.min(1, (now - this.since) / Math.max(1, this.until - this.since)) : rising ? Math.min(1, Math.max(0, 1 - (this.nextVolleyAt - now) / 520)) : 0;
     this.creature.animate({
       time: now / 1000 + this.homeX,
       speed: Math.hypot(this.vx, this.vz) / this.scale,
@@ -127,6 +134,7 @@ export class Foe {
       weakened: this.mode === 'weakened' && !this.stoodUp,
       airborne: this.airborne,
       look: this.look,
+      move: this.stance,
     });
     root.updateMatrixWorld(true);
   }

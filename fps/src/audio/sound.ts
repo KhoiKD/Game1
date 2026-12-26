@@ -3,6 +3,7 @@ import { SOUNDS, hitRecipe, lootRecipe, shotRecipe, type Recipe, type SoundName,
 import type { WeaponElement } from '../../../src/data/weaponData';
 import type { Game } from '../game/game';
 import type { Vec3 } from '../rules/collision';
+import { wet } from '../gfx/water';
 import { Score } from './score';
 
 /** Heavier shots than the side-scroller's: a crack, a body, and a tail that rolls off the cliffs. */
@@ -16,34 +17,59 @@ const BODY: Record<string, Voice[]> = {
     { wave: 'noise', freq: 0, attack: 0.001, decay: 0.022, gain: 0.12, delay: 0.034, filter: { type: 'bandpass', freq: 2900, q: 2.4 } },
     { wave: 'noise', freq: 0, attack: 0.008, decay: 0.28, gain: 0.07, delay: 0.02, filter: { type: 'lowpass', freq: 900, freqEnd: 180 } },
   ],
+  // Two barrels at once: a wide slap, a heavy push, then the pump worked back and forward.
   'spread-gun': [
-    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.2, gain: 0.85, filter: { type: 'lowpass', freq: 3200, freqEnd: 260 } },
-    { wave: 'sine', freq: 130, freqEnd: 36, attack: 0.001, decay: 0.26, gain: 0.8 },
+    { wave: 'noise', freq: 0, attack: 0.0005, decay: 0.018, gain: 0.55, filter: { type: 'highpass', freq: 3000 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.19, gain: 0.85, filter: { type: 'lowpass', freq: 3600, freqEnd: 260 } },
+    { wave: 'sine', freq: 138, freqEnd: 34, attack: 0.001, decay: 0.27, gain: 0.95 },
     { wave: 'noise', freq: 0, attack: 0.02, decay: 0.7, gain: 0.12, delay: 0.05, filter: { type: 'lowpass', freq: 800, freqEnd: 160 } },
+    { wave: 'noise', freq: 0, attack: 0.002, decay: 0.045, gain: 0.2, delay: 0.17, filter: { type: 'bandpass', freq: 1500, freqEnd: 900, q: 1.7 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.04, gain: 0.3, delay: 0.33, filter: { type: 'bandpass', freq: 2100, q: 1.9 } },
+    { wave: 'sine', freq: 190, freqEnd: 90, attack: 0.001, decay: 0.05, gain: 0.2, delay: 0.33 },
   ],
+  // A hum with a wet sizzle over it.
   beam: [
-    { wave: 'sawtooth', freq: 220, freqEnd: 212, attack: 0.004, decay: 0.07, gain: 0.12, filter: { type: 'bandpass', freq: 900, q: 3 } },
-    { wave: 'sine', freq: 1320, freqEnd: 1290, attack: 0.004, decay: 0.06, gain: 0.05 },
+    { wave: 'sawtooth', freq: 110, freqEnd: 108, attack: 0.006, decay: 0.08, gain: 0.14, filter: { type: 'lowpass', freq: 700 } },
+    { wave: 'sawtooth', freq: 222, freqEnd: 214, attack: 0.004, decay: 0.07, gain: 0.1, filter: { type: 'bandpass', freq: 950, q: 3 } },
+    { wave: 'sine', freq: 1320, freqEnd: 1290, attack: 0.004, decay: 0.06, gain: 0.04 },
+    { wave: 'noise', freq: 0, attack: 0.004, decay: 0.06, gain: 0.07, filter: { type: 'highpass', freq: 4200 } },
   ],
+  // A hollow cough, then the drum ratcheting round to the next pod.
   launcher: [
-    { wave: 'sine', freq: 150, freqEnd: 44, attack: 0.002, decay: 0.28, gain: 0.9 },
-    { wave: 'noise', freq: 0, attack: 0.003, decay: 0.18, gain: 0.42, filter: { type: 'lowpass', freq: 1200, freqEnd: 260 } },
+    { wave: 'sine', freq: 164, freqEnd: 40, attack: 0.002, decay: 0.3, gain: 1 },
+    { wave: 'noise', freq: 0, attack: 0.002, decay: 0.16, gain: 0.7, filter: { type: 'bandpass', freq: 430, freqEnd: 240, q: 2.6 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.05, gain: 0.35, filter: { type: 'highpass', freq: 1800 } },
+    { wave: 'noise', freq: 0, attack: 0.02, decay: 0.5, gain: 0.1, delay: 0.04, filter: { type: 'lowpass', freq: 900, freqEnd: 180 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.018, gain: 0.16, delay: 0.12, filter: { type: 'bandpass', freq: 2600, q: 3 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.018, gain: 0.16, delay: 0.17, filter: { type: 'bandpass', freq: 2700, q: 3 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.03, gain: 0.26, delay: 0.23, filter: { type: 'bandpass', freq: 1700, q: 2 } },
   ],
   sidearm: [
-    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.05, gain: 0.55, filter: { type: 'bandpass', freq: 2300, freqEnd: 900, q: 0.7 } },
-    { wave: 'triangle', freq: 260, freqEnd: 80, attack: 0.001, decay: 0.08, gain: 0.5 },
-    { wave: 'noise', freq: 0, attack: 0.01, decay: 0.26, gain: 0.06, delay: 0.02, filter: { type: 'lowpass', freq: 1400, freqEnd: 300 } },
+    { wave: 'noise', freq: 0, attack: 0.0005, decay: 0.011, gain: 0.5, filter: { type: 'highpass', freq: 4200 } },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.06, gain: 0.6, filter: { type: 'bandpass', freq: 2500, freqEnd: 700, q: 0.6 } },
+    { wave: 'sine', freq: 240, freqEnd: 62, attack: 0.001, decay: 0.09, gain: 0.7 },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.02, gain: 0.14, delay: 0.042, filter: { type: 'bandpass', freq: 3300, q: 2.6 } },
+    { wave: 'noise', freq: 0, attack: 0.01, decay: 0.26, gain: 0.07, delay: 0.02, filter: { type: 'lowpass', freq: 1400, freqEnd: 300 } },
+  ],
+  // The blade parts the air and rings.
+  'melee-burst': [
+    { wave: 'noise', freq: 0, attack: 0.05, decay: 0.16, gain: 0.34, filter: { type: 'bandpass', freq: 480, freqEnd: 2700, q: 1.1 } },
+    { wave: 'noise', freq: 0, attack: 0.03, decay: 0.1, gain: 0.12, delay: 0.05, filter: { type: 'highpass', freq: 3800 } },
+    { wave: 'sine', freq: 2150, freqEnd: 2090, attack: 0.02, decay: 0.3, gain: 0.035, delay: 0.06 },
+    { wave: 'sine', freq: 3320, freqEnd: 3260, attack: 0.02, decay: 0.2, gain: 0.02, delay: 0.06 },
   ],
   'charge-cannon': [
+    { wave: 'noise', freq: 0, attack: 0.0005, decay: 0.02, gain: 0.6, filter: { type: 'highpass', freq: 3200 } },
     { wave: 'sawtooth', freq: 420, freqEnd: 38, attack: 0.001, decay: 0.42, gain: 0.42, filter: { type: 'lowpass', freq: 3600, freqEnd: 180 } },
-    { wave: 'sine', freq: 92, freqEnd: 28, attack: 0.001, decay: 0.55, gain: 0.95 },
-    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.12, gain: 0.5, filter: { type: 'highpass', freq: 1600 } },
+    { wave: 'sine', freq: 92, freqEnd: 28, attack: 0.001, decay: 0.55, gain: 1 },
+    { wave: 'noise', freq: 0, attack: 0.001, decay: 0.14, gain: 0.5, filter: { type: 'highpass', freq: 1600 } },
+    { wave: 'triangle', freq: 1900, freqEnd: 240, attack: 0.001, decay: 0.5, gain: 0.09, delay: 0.01 },
     { wave: 'noise', freq: 0, attack: 0.03, decay: 1.1, gain: 0.13, delay: 0.06, filter: { type: 'lowpass', freq: 700, freqEnd: 120 } },
   ],
 };
 
 /** Quiet recipes are lifted to sit level with the rest. */
-const LOUD: Record<string, number> = { beam: 2.4, 'melee-burst': 2.6 };
+const LOUD: Record<string, number> = { beam: 1.9, 'melee-burst': 1.5 };
 
 const EXTRA = {
   cellOut: [
@@ -73,6 +99,15 @@ const EXTRA = {
   burnAway: [
     { wave: 'noise', freq: 0, attack: 0.08, decay: 1.0, gain: 0.3, filter: { type: 'bandpass', freq: 700, freqEnd: 2600, q: 0.7 } },
     { wave: 'sine', freq: 95, freqEnd: 40, attack: 0.002, decay: 0.4, gain: 0.5 },
+  ],
+  footfall: [
+    { wave: 'sine', freq: 74, freqEnd: 30, attack: 0.002, decay: 0.24, gain: 0.8 },
+    { wave: 'noise', freq: 0, attack: 0.003, decay: 0.16, gain: 0.34, filter: { type: 'lowpass', freq: 420, freqEnd: 110 } },
+    { wave: 'noise', freq: 0, attack: 0.01, decay: 0.12, gain: 0.07, delay: 0.03, filter: { type: 'bandpass', freq: 1900, q: 0.9 } },
+  ],
+  wade: [
+    { wave: 'noise', freq: 0, attack: 0.012, decay: 0.16, gain: 0.12, filter: { type: 'bandpass', freq: 700, freqEnd: 1700, q: 0.8 } },
+    { wave: 'sine', freq: 420, freqEnd: 780, attack: 0.01, decay: 0.05, gain: 0.03, delay: 0.05 },
   ],
   step: [{ wave: 'noise', freq: 0, attack: 0.004, decay: 0.06, gain: 0.13, filter: { type: 'bandpass', freq: 520, freqEnd: 260, q: 0.9 } }],
   jump: [{ wave: 'noise', freq: 0, attack: 0.01, decay: 0.12, gain: 0.12, filter: { type: 'bandpass', freq: 600, freqEnd: 1100, q: 0.9 } }],
@@ -175,6 +210,24 @@ export class Sound {
   }
   private crack: AudioBuffer | null = null;
 
+  /** Something heavy puts a foot down. */
+  footfall(at: Vec3, boss: boolean): void {
+    this.play(boss ? 'footfall-boss' : 'footfall', EXTRA.footfall, at, boss ? 1.4 : 0.45);
+  }
+
+  /** A held charge climbs in pitch, one short note after another. */
+  private chargeAt = 0;
+  private hum(game: Game): void {
+    const now = performance.now();
+    if (game.charge <= 0.02 || now - this.chargeAt < 70) return;
+    this.chargeAt = now;
+    const c = game.charge;
+    this.play('charging', [
+      { wave: 'sawtooth', freq: 84 + c * 210, freqEnd: 90 + c * 216, attack: 0.02, decay: 0.1, gain: 0.07 + c * 0.09, filter: { type: 'lowpass', freq: 500 + c * 2200 } },
+      { wave: 'sine', freq: 420 + c * 900, freqEnd: 430 + c * 910, attack: 0.02, decay: 0.09, gain: 0.02 + c * 0.05 },
+    ]);
+  }
+
   click(): void {
     this.engine?.play('click', SOUNDS.click);
   }
@@ -183,6 +236,7 @@ export class Sound {
     const { game, score } = this;
     if (!score) return;
     if (!game) return score.mood('calm');
+    this.hum(game);
     if (game.bossAwake) score.mood('boss');
     else score.mood(game.foes.some((foe) => foe.alerted && !foe.isBoss && !foe.weakened) ? 'fight' : 'calm');
   }
@@ -236,10 +290,10 @@ export class Sound {
     events.on('loot', (e) => at('loot', lootRecipe(e.rarity)));
     events.on('ability', () => named('ability'));
     events.on('reload', () => {
-      if (this.game?.weapon.archetype !== 'pulse-rifle') named('reload');
+      if (this.game?.weapon.archetype === 'melee-burst') named('reload'); // The rest are heard part by part.
     });
     events.on('swap', () => named('swap'));
-    events.on('step', (e) => extra('step', undefined, e.sprint ? 3.4 : 2.2));
+    events.on('step', (e) => extra(wet(game.body.z, game.body.y) ? 'wade' : 'step', undefined, e.sprint ? 3.4 : 2.2));
     events.on('jump', (e) => extra(e.second ? 'boost' : 'jump'));
     events.on('land', (e) => extra('land', undefined, Math.min(1, e.speed / 12)));
     events.on('slide', () => extra('slide'));

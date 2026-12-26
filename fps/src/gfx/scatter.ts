@@ -61,7 +61,6 @@ export class Scatter {
 
   sort(eye: THREE.Vector3, ahead: THREE.Vector3, near: number): void {
     const { kind, spots } = this;
-    const total = Math.round(spots.length * this.share);
     const reach = near * kind.reach;
     const middle = kind.middle ?? Infinity;
     const cast = kind.cast ?? 0;
@@ -71,7 +70,9 @@ export class Scatter {
       return at + 1;
     };
     const later: Spot[] = [];
-    for (let i = 0; i < total; i++) {
+    for (let i = 0; i < spots.length; i++) {
+      // Drops an even spread of copies when fewer are wanted.
+      if ((i * 0.618034) % 1 > this.share) continue;
       const spot = spots[i]!;
       const dx = spot.at.x - eye.x;
       const dz = spot.at.z - eye.z;

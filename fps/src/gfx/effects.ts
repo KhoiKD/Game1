@@ -6,15 +6,16 @@ import type { FpsBus } from '../game/events';
 import type { Flying, Game, Pod } from '../game/game';
 import type { Vec3 } from '../rules/collision';
 import type { Foe } from '../game/foe';
-import { buildCarbine } from './carbine';
+import { buildArm } from './arms';
 import { Chips, Dust, Marks } from './debris';
-import { buildGun } from './guns';
-import { LAYER, library } from './library';
-import { glowTexture, sculptMaterial, sharedTime } from './materials';
+import { LAYER } from './library';
+import { fbm2 } from '../rules/noise';
+import { SUN, glowTexture, sculptMaterial, sharedTime } from './materials';
 import { vineGeometry } from './ruins';
 import { Sculpt } from './sculpt';
 import { layerMaterial } from './surfaces';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { WATER_Y, wet } from './water';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const PARTICLES = 1400;
 const SHOTS = 160;
@@ -114,6 +115,7 @@ export class Effects {
   /** Motes of a bound creature on their way to the player's hand. */
   private wisps: { from: THREE.Vector3; side: THREE.Vector3; age: number; span: number; color: THREE.Color }[] = [];
   private readonly shots: THREE.InstancedMesh;
+  private readonly clods: THREE.InstancedMesh;
   private readonly balls: Brief[] = [];
   private readonly waves: Brief[] = [];
   private readonly beams: { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; left: number; span: number; width: number }[] = [];
@@ -136,8 +138,38 @@ export class Effects {
     }), SHOTS);
     this.shots.frustumCulled = false;
     this.shots.setColorAt(0, new THREE.Color());
+    // Seeds and gobs of slag: a dark, lumpy crust with light showing through the cracks.
+    const ball = new THREE.IcosahedronGeometry(1, 5);
+    ball.deleteAttribute('uv');
+    ball.deleteAttribute('normal');
+    const lump = mergeVertices(ball);
+    const p = lump.attributes.position!;
+    for (let i = 0; i < p.count; i++) {
+      const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)];
+      const r = 0.8 + fbm2(x * 1.7 + z * 1.1 + 4, y * 1.7 - z * 1.3 + 9, 3) * 0.42;
+      p.setXYZ(i, x * r, y * r, z * r);
+    }
+    lump.computeVertexNormals();
+    this.clods = new THREE.InstancedMesh(lump, new THREE.ShaderMaterial({
+      uniforms: { uSun: { value: SUN } },
+      vertexShader: 'varying vec3 vTone; varying vec3 vAt; varying vec3 vN; varying vec3 vV; void main() { vTone = instanceColor; vAt = position; vec4 w = instanceMatrix * vec4(position, 1.0); vN = normalize(mat3(instanceMatrix) * normal); vV = cameraPosition - w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: `varying vec3 vTone; varying vec3 vAt; varying vec3 vN; varying vec3 vV; uniform vec3 uSun;
+float h(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float n(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(h(i), h(i + vec3(1,0,0)), f.x), mix(h(i + vec3(0,1,0)), h(i + vec3(1,1,0)), f.x), f.y), mix(mix(h(i + vec3(0,0,1)), h(i + vec3(1,0,1)), f.x), mix(h(i + vec3(0,1,1)), h(i + vec3(1,1,1)), f.x), f.y), f.z); }
+void main() {
+  float a = n(vAt * 2.6 + 7.0) - 0.5 + (n(vAt * 7.0) - 0.5) * 0.35;
+  float crack = smoothstep(0.1, 0.0, abs(a));
+  vec3 N = normalize(vN);
+  float rim = pow(1.0 - max(dot(N, normalize(vV)), 0.0), 2.5);
+  vec3 crust = vec3(0.075, 0.055, 0.04) * (0.6 + n(vAt * 15.0) * 0.8) * (0.35 + 1.5 * max(dot(N, uSun), 0.0));
+  gl_FragColor = vec4(crust + vTone * (crack * 1.5 + rim * 0.5 + 0.05), 1.0);
+}`,
+    }), 40);
+    this.clods.frustumCulled = false;
+    this.clods.setColorAt(0, new THREE.Color());
+    this.clods.count = 0;
     this.chips = new Chips((x, y, z) => this.game.valley.world.groundAt(x, z, y, 0.02, 0));
-    this.group.add(this.particles.points, this.shots, this.dust.mesh, this.chips.mesh, this.scars.mesh);
+    this.group.add(this.particles.points, this.shots, this.clods, this.dust.mesh, this.chips.mesh, this.scars.mesh);
     const brief = (geometry: THREE.BufferGeometry, flat: boolean, list: Brief[], count: number): void => {
       for (let i = 0; i < count; i++) {
         const mesh = new THREE.Mesh(geometry, waveMaterial(flat));
@@ -184,7 +216,7 @@ export class Effects {
     for (const cache of this.game.valley.caches) {
       const baseWeapon = this.game.cacheWeapon(cache.weapon);
       const group = new THREE.Group();
-      const gun = baseWeapon.archetype === 'pulse-rifle' && library.sculpts.has('carbine') ? buildCarbine(cache.weapon, baseWeapon.element, null).group : buildGun(baseWeapon.archetype, baseWeapon.element).group;
+      const gun = buildArm(baseWeapon.archetype, baseWeapon.element, null).group;
       gun.scale.setScalar(1.5);
       gun.rotation.z = 0.35;
       group.add(gun, column(RARITY_COLOR[baseWeapon.rarity], 5, 0.16));
@@ -243,6 +275,7 @@ export class Effects {
     events.on('impact', (e) => {
       const n = { x: e.nx, y: e.ny, z: e.nz };
       if (e.archetype === 'melee-burst') return;
+      if (wet(e.z, e.y)) return this.splash(e, e.archetype === 'beam' ? 0.35 : 1);
       if (e.archetype === 'beam') {
         p.burst(e, 2, tone(e.element, 1.6), { speed: 4, size: 0.05, life: 0.3, toward: n, spread: 0.7 });
         return;
@@ -366,6 +399,33 @@ export class Effects {
     }
   }
 
+  /** Water thrown up by a shot or a foot. */
+  splash(at: Vec3, size: number): void {
+    const top = { x: at.x, y: WATER_Y + 0.03, z: at.z };
+    this.particles.burst(top, Math.round(10 * size), new THREE.Color(0.75, 0.95, 1), { speed: 3.4 * Math.sqrt(size), size: 0.035, life: 0.42, toward: { x: 0, y: 1, z: 0 }, spread: 0.55 });
+    this.dust.puff(top, Math.ceil(2 * size), { size: 0.1, grow: 3.4, life: 0.5, speed: 1.3 * size, tint: [0.5, 0.56, 0.56], thick: 0.4 });
+  }
+
+  /** Dust, or spray, from under a heavy foot. */
+  footfall(at: Vec3, boss: boolean): void {
+    if (wet(at.z, at.y)) this.splash(at, boss ? 2 : 1.2);
+    else this.dust.puff(at, boss ? 7 : 2, { size: boss ? 0.5 : 0.22, grow: 2.8, life: boss ? 1.3 : 0.8, speed: boss ? 2.1 : 1.1, spread: 1.2, thick: boss ? 0.55 : 0.4 });
+  }
+
+  /** Sparks rise from a creature that carries a fire inside, more of them as it works up to an attack. */
+  smoulder(foe: Foe, dt: number): void {
+    this.sparkClock += dt * (9 + foe.creature.heat * 70);
+    const color = tone(foe.element, 2.6);
+    while (this.sparkClock > 1) {
+      this.sparkClock -= 1;
+      const { balls, mouth } = foe.creature;
+      const ball = balls[Math.floor(Math.random() * balls.length)]!;
+      const at = foe.creature.heat > 0.3 && Math.random() < 0.5 ? mouth.getWorldPosition(new THREE.Vector3()) : ball.part.localToWorld(ball.at.clone().add(new THREE.Vector3(0, ball.r, 0)));
+      this.particles.burst(at, 1, color, { speed: 0.8, size: 0.05, life: 1.5, fall: -1.7 });
+    }
+  }
+  private sparkClock = 0;
+
   private flyWisps(dt: number, eye: THREE.Vector3): void {
     if (this.wisps.length === 0) return;
     const { facing } = this.game;
@@ -451,6 +511,7 @@ export class Effects {
     const v = new THREE.Vector3();
     const s = new THREE.Vector3();
     let n = 0;
+    let clods = 0;
     const { x, y, z } = this.game.eye;
     const eye = new THREE.Vector3(x, y, z);
     for (const f of this.game.flying) {
@@ -465,11 +526,24 @@ export class Effects {
       }
       const [thick, long, bright] = look(f);
       v.set(f.vx, f.vy, f.vz).normalize();
+      if (clods < 40 && (f.archetype === 'lob' || f.archetype === 'launcher' || (f.archetype === 'spit' && f.element === 'Ember'))) {
+        // These tumble as they fly.
+        const turn = (this.game.now - f.bornAt) / 1000;
+        q.setFromAxisAngle(s.set(v.z, 0.3, -v.x).normalize(), turn * 9 + (f.bornAt % 7));
+        const r = f.archetype === 'lob' ? 0.34 : f.archetype === 'launcher' ? 0.13 : f.radius * 0.72;
+        this.clods.setMatrixAt(clods, m.compose(at, q, s.set(r, r * 1.12, r)));
+        this.clods.setColorAt(clods, tone(f.element, f.archetype === 'spit' ? 5.5 : 2.2));
+        clods += 1;
+        continue;
+      }
       q.setFromUnitVectors(Y, v);
       this.shots.setMatrixAt(n, m.compose(at, q, s.set(thick, long, thick)));
       this.shots.setColorAt(n, tone(f.element, bright));
       n += 1;
     }
+    this.clods.count = clods;
+    this.clods.instanceMatrix.needsUpdate = true;
+    if (this.clods.instanceColor) this.clods.instanceColor.needsUpdate = true;
     this.shots.count = n;
     this.shots.instanceMatrix.needsUpdate = true;
     if (this.shots.instanceColor) this.shots.instanceColor.needsUpdate = true;
@@ -480,7 +554,8 @@ export class Effects {
     if (this.trailClock < 0.03) return;
     this.trailClock = 0;
     for (const f of this.game.flying) {
-      if (f.blast > 0 || f.archetype === 'spit' || f.archetype === 'charge-cannon' || f.archetype === 'bolt') this.particles.burst(f, 1, tone(f.element, 1.1), { speed: 0.5, size: f.blast > 0 ? 0.24 : 0.16, life: 0.3, fall: 0 });
+      if (f.archetype === 'spit' && f.element === 'Ember') this.particles.burst(f, 3, tone(f.element, 2.2), { speed: 0.7, size: 0.2, life: 0.42, fall: -1.2 });
+      else if (f.blast > 0 || f.archetype === 'spit' || f.archetype === 'charge-cannon' || f.archetype === 'bolt') this.particles.burst(f, 1, tone(f.element, 1.1), { speed: 0.5, size: f.blast > 0 ? 0.24 : 0.16, life: 0.3, fall: 0 });
     }
   }
 
@@ -543,10 +618,6 @@ function look(f: Flying): [number, number, number] {
   switch (f.archetype) {
     case 'spit':
       return [f.radius * 0.6, f.radius * 0.36, 1.5];
-    case 'lob':
-      return [0.24, 0.12, 2];
-    case 'launcher':
-      return [0.1, 0.09, 2.6];
     case 'charge-cannon':
       return [0.07, 1.6, 4];
     case 'bolt':

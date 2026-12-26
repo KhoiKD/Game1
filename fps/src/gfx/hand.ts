@@ -3,16 +3,8 @@ import { ELEMENT_COLOR } from '../../../src/ui/elementColors';
 import type { ResolvedWeapon } from '../../../src/data/weaponData';
 import type { FpsBus } from '../game/events';
 import type { Game } from '../game/game';
-import { RELOAD_BEATS, buildCarbine, reloadPose, type Carbine } from './carbine';
-import { buildArm, buildGun, type Gun } from './guns';
-import { library } from './library';
+import { ARMS, RELOAD_BEATS, buildArm, reloadPose, type Arm, type ReloadPose } from './arms';
 import { flashTexture } from './materials';
-
-interface Held {
-  gun: Pick<Gun, 'group' | 'muzzle' | 'sight' | 'cell' | 'moving' | 'leftHand'> & { cellMaterial: { fx: { uGlow: { value: number } } } };
-  left: THREE.Object3D | null;
-  carbine: Carbine | null;
-}
 
 /** A value that overshoots and settles, for recoil and landings. */
 class Recoil {
@@ -34,10 +26,11 @@ class Recoil {
 /** The weapon in the player's hands: sway, bob, recoil, reloads, and the move up to the eye when aiming. */
 export class Hand {
   private readonly holder = new THREE.Group();
-  private readonly built = new Map<string, Held>();
-  private current: Held | null = null;
+  private readonly built = new Map<string, Arm>();
+  private current: Arm | null = null;
   private uid = '';
   private readonly flash: THREE.Sprite;
+  private readonly arc: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private readonly glow: THREE.PointLight;
   private flashLeft = 0;
   private raise = 0;
@@ -49,6 +42,7 @@ export class Hand {
   private swing = 0;
   private swingSide = 1;
   private spin = 0;
+  private drum = 0;
   private readonly springs = { back: new Recoil(420, 26), up: new Recoil(300, 19), side: new Recoil(260, 17), roll: new Recoil(280, 18), jolt: new Recoil(340, 22) };
   private pull = 0;
   private reloadBefore = 0;
@@ -56,7 +50,8 @@ export class Hand {
   /** Called when a part clicks home during a reload. */
   onBeat: (beat: number) => void = () => {};
   private readonly sway = new THREE.Vector2();
-  private readonly kick = { back: 0, up: 0, roll: 0 };
+  /** Counts up through the pump that follows a shot; 1 when done. */
+  private pump = 1;
   private yaw = 0;
   private pitch = 0;
 
@@ -65,19 +60,27 @@ export class Hand {
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture(), blending: THREE.AdditiveBlending, depthTest: false, transparent: true }));
     this.flash.visible = false;
     this.holder.add(this.flash);
+    // A flat fan ahead of the eye, lit only just behind the blade as it passes.
+    this.arc = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.86, 64, 1, Math.PI * 0.08, Math.PI * 0.84).rotateX(-Math.PI / 2 + 0.09), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      uniforms: { uSweep: { value: 0 }, uFade: { value: 0 }, uColor: { value: new THREE.Color() } },
+      vertexShader: 'varying vec3 vAt; void main() { vAt = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'varying vec3 vAt; uniform float uSweep; uniform float uFade; uniform vec3 uColor; void main() { float r = (length(vAt.xz) - 0.3) / 0.56; float a = atan(vAt.x, -vAt.z) / 2.7 + 0.5; float lag = (uSweep * 1.12 - a) / 0.5; float body = step(0.0, lag) * pow(max(1.0 - lag, 0.0), 2.0); float edge = pow(clamp(r, 0.0, 1.0), 3.0) * smoothstep(1.0, 0.93, r); gl_FragColor = vec4(uColor * 2.4 + 0.8 * edge, body * edge * uFade); }',
+    }));
+    this.arc.position.set(0, -0.15, 0);
+    this.arc.visible = false;
+    scene.add(this.arc);
     this.glow = new THREE.PointLight(0xffffff, 0, 2.5, 1.5);
     scene.add(this.glow);
     events.on('shot', (e) => {
-      const heavy = { 'spread-gun': 1.5, launcher: 1.5, 'charge-cannon': 1.8, beam: 0.35, 'melee-burst': 0, sidearm: 0.9 }[e.archetype] ?? 0.7;
-      this.kick.back = Math.min(0.16, this.kick.back + 0.055 * heavy);
-      this.kick.up = Math.min(0.3, this.kick.up + 0.05 * heavy);
-      this.kick.roll += (Math.random() - 0.5) * 0.06 * heavy;
+      const heavy = ARMS[e.archetype]?.kick ?? 1;
       const calm = 1 - this.game.aiming * 0.45;
       this.springs.back.kick(1.15 * heavy);
       this.springs.up.kick(1.5 * heavy * calm);
       this.springs.side.kick((Math.random() - 0.5) * 1.1 * heavy * calm);
       this.springs.roll.kick((Math.random() - 0.5) * 3.4 * heavy * calm);
       this.pull = 1;
+      this.pump = 0;
       if (e.archetype === 'melee-burst') {
         this.swing = 1;
         this.swingSide *= -1;
@@ -98,31 +101,13 @@ export class Hand {
 
   private show(uid: string, weapon: ResolvedWeapon): void {
     if (uid === this.uid) return;
-    if (this.current) this.holder.remove(this.current.gun.group);
-    let entry = this.built.get(uid);
-    if (!entry && weapon.archetype === 'pulse-rifle' && library.sculpts.has('carbine')) {
-      const c = buildCarbine(weapon.id, weapon.element, this.classId);
-      entry = { gun: { group: c.group, muzzle: c.muzzle, sight: c.sight, cell: c.cell, moving: null, leftHand: null, cellMaterial: { fx: { uGlow: c.glow } } }, left: c.left, carbine: c };
-      this.built.set(uid, entry);
-    }
-    if (!entry) {
-      const gun = buildGun(weapon.archetype, weapon.element);
-      gun.group.add(buildArm('right', this.classId));
-      let left: THREE.Object3D | null = null;
-      if (gun.leftHand) {
-        left = new THREE.Group();
-        left.add(buildArm('left', this.classId));
-        left.position.copy(gun.leftHand);
-        gun.group.add(left);
-      }
-      gun.group.traverse((o) => (o.castShadow = o.receiveShadow = false));
-      entry = { gun, left, carbine: null };
-      this.built.set(uid, entry);
-    }
+    if (this.current) this.holder.remove(this.current.group);
+    let arm = this.built.get(uid);
+    if (!arm) this.built.set(uid, (arm = buildArm(weapon.archetype, weapon.element, this.classId)));
     this.uid = uid;
-    this.current = entry;
+    this.current = arm;
     this.raise = 0;
-    this.holder.add(entry.gun.group);
+    this.holder.add(arm.group);
   }
 
   /** Whether the view is through a scope right now, in which case the weapon itself is hidden. */
@@ -134,7 +119,7 @@ export class Hand {
     const { game } = this;
     const { weapon, body } = game;
     this.show(game.uids[game.slot]!, weapon);
-    const { gun, left, carbine } = this.current!;
+    const arm = this.current!;
     const ease = (rate: number): number => 1 - Math.exp(-rate * dt);
 
     // Sway lags behind the view.
@@ -154,9 +139,6 @@ export class Hand {
     this.raise = Math.min(1, this.raise + dt * (2.2 + weapon.handling * 0.035));
     this.drop += -this.drop * ease(9);
     this.lift += -this.lift * ease(7);
-    this.kick.back += -this.kick.back * ease(13);
-    this.kick.up += -this.kick.up * ease(11);
-    this.kick.roll += -this.kick.roll * ease(10);
     this.swing = Math.max(0, this.swing - dt * 3.4);
 
     const aim = game.aiming * game.aiming * (3 - 2 * game.aiming);
@@ -168,67 +150,40 @@ export class Hand {
     const { ammo } = game.weaponState;
     if (reload > 0 && this.reloadAt === 0) this.reloadBefore = ammo / weapon.magazine;
     for (const beat of RELOAD_BEATS) {
-      if (carbine && this.reloadAt < beat && reload >= beat) {
+      if (weapon.archetype !== 'melee-burst' && this.reloadAt < beat && reload >= beat) {
         this.springs.jolt.kick(beat > 0.5 ? 1.5 : -0.7);
         this.onBeat(beat);
       }
     }
     this.reloadAt = reload;
-    const work = carbine && reload > 0 ? reloadPose(reload, this.reloadBefore) : null;
-    const dip = carbine ? 0 : Math.sin(Math.min(1, reload) * Math.PI);
-    const draw = 1 - (1 - this.raise) ** 2;
     const melee = weapon.archetype === 'melee-burst';
+    const work = reload > 0 ? reloadPose(reload, this.reloadBefore, arm.spec) : null;
+    const draw = 1 - (1 - this.raise) ** 2;
 
-    const x = 0.165 * hip + -gun.sight.x * aim;
-    const y = -0.185 * hip + -gun.sight.y * aim;
-    const z = -0.4 * hip + (-0.3 - gun.sight.z) * aim;
+    const [rx, ry, rz] = arm.spec.rest;
+    const x = (0.165 + rx) * hip + -arm.sight.x * aim;
+    const y = (-0.185 + ry) * hip + -arm.sight.y * aim;
+    const z = (-0.4 + rz) * hip + (-arm.spec.reach - arm.sight.z) * aim;
     this.holder.position.set(
       x + bobX - this.sway.x * (0.3 + hip * 0.5) + this.sprint * -0.03,
-      y + bobY + idle + this.sway.y * (0.25 + hip * 0.4) - this.drop + this.lift - dip * 0.07 - (1 - draw) * 0.3 - this.sprint * 0.035 - this.slide * 0.02,
-      z + (carbine ? 0 : this.kick.back * (0.55 + hip * 0.45)) + this.sprint * 0.05,
+      y + bobY + idle + this.sway.y * (0.25 + hip * 0.4) - this.drop + this.lift - (1 - draw) * 0.3 - this.sprint * 0.035 - this.slide * 0.02,
+      z + this.sprint * 0.05,
     );
     this.holder.rotation.set(
-      0.015 * hip + (carbine ? 0 : this.kick.up * (0.35 + hip * 0.65)) + dip * 0.42 - (1 - draw) * 0.9 - this.sprint * 0.3 + this.sway.y * 0.8,
-      0.05 * hip - this.sway.x * 1.2 * hip + this.sprint * 0.62 + dip * 0.15,
-      (carbine ? 0 : this.kick.roll) + bobX * 2 - this.sway.x * 1.4 + dip * -0.3 + this.slide * 0.35 + this.sprint * 0.12,
+      0.015 * hip - (1 - draw) * 0.9 - this.sprint * 0.3 + this.sway.y * 0.8,
+      0.05 * hip - this.sway.x * 1.2 * hip + this.sprint * 0.62,
+      bobX * 2 - this.sway.x * 1.4 + this.slide * 0.35 + this.sprint * 0.12,
     );
-    if (carbine) this.workCarbine(carbine, dt, aim, moving, work);
-    if (melee) {
-      const s = Math.sin(this.swing * Math.PI);
-      const side = this.swingSide;
-      this.holder.position.x += -s * 0.2 * (side > 0 ? 1 : -0.4);
-      this.holder.position.z -= s * 0.16;
-      this.holder.rotation.z += s * 1.5 * side;
-      this.holder.rotation.x -= s * 0.65;
-      this.holder.rotation.y += s * 0.9 * side;
-    }
-
-    // The sap cell drains with the magazine, slips out during a reload, and lights up again.
-    if (!carbine) {
-      const fill = reload > 0 ? (reload > 0.55 ? (reload - 0.55) / 0.45 : 0) : ammo / weapon.magazine;
-      gun.cellMaterial.fx.uGlow.value = 0.06 + fill * 1.25;
-      const out = reload > 0 ? Math.sin(Math.min(1, Math.max(0, (reload - 0.12) / 0.6)) * Math.PI) : 0;
-      gun.cell.position.set(0, -out * 0.2, out * 0.03);
-      if (left && gun.leftHand) left.position.copy(gun.leftHand).lerp(new THREE.Vector3(-0.02, -0.18, 0.02), out * 0.9);
-    } else carbine.glow.value = work ? work.charge : ammo / weapon.magazine;
-    if (gun.moving) {
-      const home = gun.moving.userData.home as THREE.Vector3;
-      const charge = game.charge;
-      if (weapon.archetype === 'spread-gun') gun.moving.position.z = home.z + Math.min(1, this.kick.back * 14) * 0.07;
-      else if (weapon.archetype === 'sidearm') gun.moving.position.z = home.z + Math.min(1, this.kick.back * 20) * 0.04;
-      else if (weapon.archetype === 'beam') {
-        this.spin += dt * (1.2 + (this.flashLeft > 0 ? 22 : 0));
-        gun.moving.rotation.z = this.spin;
-      } else if (weapon.archetype === 'launcher') gun.moving.rotation.z += (((weapon.magazine - ammo) * 2.094) - gun.moving.rotation.z) * ease(12);
-      else if (weapon.archetype === 'charge-cannon') gun.moving.scale.setScalar(0.25 + charge * 1.25 + Math.sin(game.now / 30) * 0.06 * charge);
-    }
+    this.work(arm, dt, aim, moving, work);
+    arm.glow.value = work ? work.charge : ammo / weapon.magazine;
+    this.slash(melee ? this.swing : 0, weapon);
 
     this.flashLeft = Math.max(0, this.flashLeft - dt);
     this.flash.visible = this.flashLeft > 0;
-    this.flash.position.copy(gun.muzzle);
+    this.flash.position.copy(arm.muzzle);
     this.holder.visible = !this.scoped && game.phase !== 'dead';
     this.holder.updateMatrixWorld(true);
-    const tip = this.holder.localToWorld(gun.muzzle.clone());
+    const tip = this.holder.localToWorld(arm.muzzle.clone());
     this.glow.position.copy(tip);
     this.glow.intensity = this.flashLeft > 0 ? 2.6 : 0;
 
@@ -237,9 +192,35 @@ export class Hand {
     muzzleOut.set(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(0.9).add(camera.position);
   }
 
-  /** Moves the sculpted carbine and the hands on it: recoil on springs, a breathing hold, and a reload done by hand. */
-  private workCarbine(c: Carbine, dt: number, aim: number, moving: number, work: ReturnType<typeof reloadPose> | null): void {
+  /** One cut of the blade: flat across the view, from alternate sides, with a crescent of light behind its edge. */
+  private slash(left: number, weapon: ResolvedWeapon): void {
+    const { holder, arc } = this;
+    arc.visible = left > 0;
+    if (left <= 0) return;
+    const ramp = (a: number, b: number, v: number): number => {
+      const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    const p = 1 - left;
+    const side = this.swingSide;
+    const sweep = ramp(0.02, 0.62, p);
+    const k = ramp(0, 0.12, p) * (1 - ramp(0.68, 1, p));
+    const mix = (a: number, b: number): number => a + (b - a) * k;
+    holder.position.set(mix(holder.position.x, side * (0.2 - sweep * 0.34)), mix(holder.position.y, -0.13 - Math.sin(sweep * Math.PI) * 0.05), mix(holder.position.z, -0.34 - Math.sin(sweep * Math.PI) * 0.1));
+    holder.rotation.set(mix(holder.rotation.x, 0.12), mix(holder.rotation.y, side * (-1.25 + sweep * 2.1)), mix(holder.rotation.z, side * 1.42));
+    const u = arc.material.uniforms;
+    u.uSweep!.value = sweep;
+    u.uFade!.value = 1 - ramp(0.45, 0.85, p);
+    (u.uColor!.value as THREE.Color).set(weapon.element === 'kinetic' ? 0xffd9a0 : ELEMENT_COLOR[weapon.element]);
+    arc.scale.x = -side;
+    arc.rotation.z = side * 0.1;
+  }
+
+  /** Moves the weapon and the hands on it: recoil on springs, a breathing hold, and a reload done by hand. */
+  private work(arm: Arm, dt: number, aim: number, moving: number, work: ReloadPose | null): void {
     const { holder, springs, game } = this;
+    const { spec, bolt, cell, left, handle, trigger } = arm;
+    const { archetype, magazine } = game.weapon;
     const hip = 1 - aim;
     const back = springs.back.step(dt);
     const up = springs.up.step(dt);
@@ -255,34 +236,54 @@ export class Hand {
     holder.rotation.y += side * 0.35;
     holder.rotation.z += roll * 0.12 + Math.sin(t * 0.7) * 0.004 * calm;
     this.pull = Math.max(0, this.pull - dt * 11);
-    c.trigger.rotation.x = -this.pull * 0.35;
-    const home = c.bolt.userData.home as THREE.Vector3;
-    c.bolt.position.set(home.x, home.y, home.z + Math.min(1, Math.max(0, back) * 26) * 0.028 + (work?.bolt ?? 0) * 0.052);
-    const well = c.cell.userData.home as THREE.Vector3;
-    if (work) {
-      holder.position.x += work.dip * 0.028;
-      holder.position.y += work.dip * 0.05;
-      holder.position.z += work.dip * 0.03;
-      holder.rotation.x += work.turn * 0.34;
-      holder.rotation.y += work.turn * 0.42;
-      holder.rotation.z += work.turn * -0.42;
-      c.cell.position.copy(well).add(work.cell);
-      c.cell.rotation.x = work.cellTilt;
-      if (c.left) {
-        c.left.position.copy(work.hand);
-        c.left.rotation.set(work.handTilt * 0.5, 0, work.handTilt * 0.4);
-      }
-    } else {
-      c.cell.position.copy(well);
-      c.cell.rotation.x = 0;
-      if (c.left) {
-        c.left.position.set(0, 0, 0);
-        c.left.rotation.set(0, 0, 0);
-      }
+    trigger.rotation.x = -this.pull * 0.35;
+
+    // The working part of each type.
+    const home = bolt.userData.home as THREE.Vector3;
+    const [shot, pulled] = spec.travel;
+    let run = Math.min(1, Math.max(0, back) * 26) * shot;
+    if (archetype === 'spread-gun') {
+      this.pump = Math.min(1, this.pump + dt / 0.4);
+      const p = this.pump;
+      run = pulled * (p < 0.35 ? 0 : Math.sin(Math.min(1, (p - 0.35) / 0.65) * Math.PI));
+    } else if (archetype === 'beam') {
+      this.spin += (((this.flashLeft > 0 ? 24 : 1.4) - this.spin) * (1 - Math.exp(-4 * dt)));
+      bolt.rotation.z += this.spin * dt;
+    } else if (archetype === 'charge-cannon') bolt.scale.setScalar(0.22 + game.charge * 1.35 + Math.sin(game.now / 28) * 0.07 * game.charge);
+    const drawn = (work?.bolt ?? 0) * pulled;
+    if (handle) handle.position.copy(handle.userData.home as THREE.Vector3).z += drawn;
+    else run += drawn;
+    bolt.position.set(home.x, home.y, home.z + run);
+
+    // The launcher's drum turns to the next pod after every shot.
+    if (archetype === 'launcher') this.drum += ((magazine - game.weaponState.ammo) * 2.0944 - this.drum) * (1 - Math.exp(-11 * dt));
+    const well = cell.userData.home as THREE.Vector3;
+    cell.position.copy(well);
+    cell.rotation.set(0, 0, archetype === 'launcher' ? this.drum : 0);
+    if (left) {
+      left.visible = spec.hold !== null || work !== null;
+      if (spec.hold) left.position.copy(spec.hold);
+      if (archetype === 'spread-gun') left.position.z += run;
+      left.rotation.set(0, 0, 0);
+    }
+    if (!work) return;
+    holder.position.x += work.dip * 0.028;
+    holder.position.y += work.dip * 0.05;
+    holder.position.z += work.dip * 0.03;
+    holder.rotation.x += work.turn * 0.34;
+    holder.rotation.y += work.turn * 0.42;
+    holder.rotation.z += work.turn * -0.42;
+    if (archetype === 'melee-burst') return;
+    cell.position.add(work.cell);
+    cell.rotation.x = work.cellTilt;
+    if (left) {
+      left.position.copy(work.hand);
+      if (archetype === 'spread-gun') left.position.z += run;
+      left.rotation.set(work.handTilt * 0.5, 0, work.handTilt * 0.4);
     }
   }
 
   dispose(): void {
-    this.scene.remove(this.holder, this.glow);
+    this.scene.remove(this.holder, this.glow, this.arc);
   }
 }

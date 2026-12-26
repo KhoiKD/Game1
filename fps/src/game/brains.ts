@@ -1,7 +1,7 @@
 import type { BossStats, ChargerStats, TurretStats, WalkerStats } from '../../../src/data/enemyData';
 import { COMBAT, PX_PER_M } from '../tuning';
 import type { Vec3 } from '../rules/collision';
-import type { Foe } from './foe';
+import { LAST_VOLLEYS, type Foe } from './foe';
 import type { Game } from './game';
 
 /**
@@ -345,7 +345,8 @@ function lastStand(game: Game, foe: Foe, sight: Sight, dt: number): void {
   if (!foe.stoodUp) {
     if (now - foe.since < 350) return;
     foe.stoodUp = true;
-    foe.volleysLeft = 2;
+    foe.stance = 'volley';
+    foe.volleysLeft = LAST_VOLLEYS;
     foe.nextVolleyAt = now + 520;
     game.telegraph(foe);
   }

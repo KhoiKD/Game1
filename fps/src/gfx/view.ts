@@ -1,14 +1,21 @@
 import * as THREE from 'three';
 import { SunLight } from 'three/examples/jsm/lights/SunLight.js';
 import type { Valley } from '../rules/valley';
-import { buildCliffs } from './cliffs';
+import { Cliffs } from './cliffs';
 import { Flora } from './flora';
+import { Kiln } from './kiln';
 import { Grass, Motes, createGround } from './landscape';
 import { HAZE, SUN, installHaze, sharedTime, useFastDetail } from './materials';
 import { Pipeline } from './post';
-import { DETAILS, DRESSED_Z, type Detail, type DetailName } from './quality';
+import { DETAILS, type Detail, type DetailName } from './quality';
 import { Ruins } from './ruins';
 import { createSky, skyLight } from './sky';
+import { MIRRORED, Water } from './water';
+import { smoothstep } from '../rules/noise';
+
+const SMOKE = new THREE.Color(0.25, 0.135, 0.085);
+const DAY = new THREE.Color(0xffd6a3);
+const DUSK = new THREE.Color(0xffb070);
 
 /** Owns the renderer, the lights, and everything in the valley that does not move by itself. */
 export class View {
@@ -26,6 +33,9 @@ export class View {
   private readonly grass: Grass;
   private readonly flora: Flora;
   private readonly motes: Motes;
+  private readonly cliffs: Cliffs;
+  private readonly kiln: Kiln;
+  private readonly water: Water;
   private shade = 1;
   detail: Detail;
 
@@ -48,9 +58,13 @@ export class View {
     this.handScene.environmentIntensity = 1.05;
 
     this.sky = createSky();
-    this.scene.add(this.sky, createGround(valley), buildCliffs(valley, DRESSED_Z));
-    this.ruins = new Ruins(valley, DRESSED_Z);
-    this.flora = new Flora(valley, this.detail, DRESSED_Z, this.ruins.stones);
+    this.cliffs = new Cliffs(valley);
+    this.kiln = new Kiln(valley);
+    this.water = new Water(valley);
+    this.scene.add(this.sky, createGround(valley), this.cliffs.group, this.water.mesh, this.kiln.group, this.kiln.light);
+    this.ruins = new Ruins(valley);
+    this.flora = new Flora(valley, this.detail, this.ruins.stones);
+    for (const part of [this.sky, this.cliffs.group, this.ruins.group, this.flora.trees]) part.traverse((o) => o.layers.enable(MIRRORED));
     this.grass = new Grass(valley, this.detail);
     this.motes = new Motes(this.detail.motes);
     this.scene.add(this.ruins.group, this.flora.group, this.grass.mesh, this.motes.points);
@@ -119,6 +133,16 @@ export class View {
     this.grass.update(eye);
     this.flora.update(eye, ahead);
     this.motes.update(eye, this.renderer.domElement.height);
+    this.cliffs.update(eye, this.detail.near * 1.9);
+    // Smoke hangs over the Kiln: the haze thickens and turns from teal to rust, and less sky gets through.
+    const heat = smoothstep(-232, -272, eye.z);
+    this.kiln.update(eye, heat, this.renderer.domElement.height, sharedTime.value);
+    (this.sky.material as THREE.ShaderMaterial).uniforms.uSmoke!.value = heat;
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.color.copy(HAZE).lerp(SMOKE, heat);
+    fog.density = 0.0052 + heat * 0.0004;
+    this.scene.environmentIntensity = 1.2 + heat * 0.1;
+    this.sun.color.copy(DAY).lerp(DUSK, heat);
     // The hand scene turns with the view, so its sun turns the other way. It dims when the player stands in shadow.
     this.handSun.position.copy(SUN).applyQuaternion(this.camera.getWorldQuaternion(new THREE.Quaternion()).invert()).multiplyScalar(4);
     this.shade += (this.sunAt(eye) - this.shade) * Math.min(1, dt * 7);
@@ -139,6 +163,7 @@ export class View {
   render(dt: number): void {
     sharedTime.value += dt;
     this.follow(dt);
+    this.water.reflect(this.renderer, this.scene, this.camera, this.detail.occlusion);
     this.pipeline.render(this.scene, this.camera, this.handScene, this.handCamera, sharedTime.value);
   }
 }

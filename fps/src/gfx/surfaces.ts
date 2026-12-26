@@ -45,6 +45,8 @@ vec4 surfBox(float layer, vec3 p, vec3 n, inout vec3 tilt, inout vec2 ra) {
   tilt /= total; ra /= total;
   return c / total;
 }
+// 0 in the green valley, 1 at the Kiln. The line between them is ragged.
+float scorchAt(vec3 p) { return smoothstep(-234.0, -262.0, p.z + (texture2D(uDetail, p.xz * 0.021 + p.y * 0.013).r - 0.5) * 34.0); }
 vec3 facingWorld(vec3 viewNormal) { return normalize((vec4(viewNormal, 0.0) * viewMatrix).xyz); }`;
 
 export const surfaceUniforms = (): Record<string, THREE.IUniform> => ({
@@ -91,7 +93,7 @@ const MOSS = `
   vec3 wn = facingWorld(normal);
   float patches = texture2D(uDetail, vWorld.xz * 0.045).r;
   float want = wn.y * 0.75 + vFacing.y * 0.35 + (patches - 0.5) * 1.1;
-  float moss = smoothstep(0.62, 0.86, want) * MOSSY;
+  float moss = smoothstep(0.62, 0.86, want) * MOSSY * (1.0 - scorchAt(vWorld));
   if (moss > 0.01) {
     vec3 tilt = vec3(0.0); vec2 ra = vec2(0.0);
     vec2 uv = vWorld.xz * 0.55;
@@ -101,6 +103,20 @@ const MOSS = `
     normal = normalize(mix(normal, normalize((viewMatrix * vec4(normalize(vFacing + tilt * 0.9), 0.0)).xyz), moss * 0.8));
     roughnessFactor = mix(roughnessFactor, ra.x, moss);
     gShade *= mix(1.0, ra.y, moss);
+  }
+}`;
+
+/** Burns everything near the Kiln black, and leaves fire in its cracks up to a man's height or so. */
+const SCORCH = `
+{
+  float burnt = scorchAt(vWorld);
+  if (burnt > 0.0) {
+    float grey = dot(diffuseColor.rgb, vec3(0.35, 0.45, 0.2));
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(grey) * vec3(0.4, 0.34, 0.32) + 0.004, burnt * 0.9);
+    vec3 q = vWorld * 0.045;
+    float seam = abs(texture2D(uDetail, abs(vFacing.x) > abs(vFacing.z) ? q.zy : q.xy).r - 0.5 + (texture2D(uDetail, vWorld.xz * 0.21 + vWorld.y * 0.17).g - 0.5) * 0.07);
+    float high = 1.0 - smoothstep(3.0, 15.0, FIRE_HEIGHT);
+    gEmber = vec3(1.0, 0.2, 0.03) * smoothstep(0.011, 0.0, seam) * burnt * burnt * high * 2.1;
   }
 }`;
 
@@ -116,7 +132,7 @@ export function scanMaterial(name: string, options: StoneOptions = {}): THREE.Me
       .replace('#include <common>', `#include <common>\n${WORLD_VARYING}\n${foot ? 'attribute float foot;\nvarying float vFoot;' : ''}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WORLD_VERTEX}\n${foot ? 'vFoot = foot;' : ''}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${WORLD_VARYING}\n${foot ? 'varying float vFoot;' : ''}\nfloat gShade = 1.0;\n${SURFACE_GLSL}`)
+      .replace('#include <common>', `#include <common>\n${WORLD_VARYING}\n${foot ? 'varying float vFoot;' : ''}\nfloat gShade = 1.0;\nvec3 gEmber = vec3(0.0);\n${SURFACE_GLSL}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 gShade = texture2D(roughnessMap, vRoughnessMapUv).r;
 diffuseColor.rgb *= 0.82 + vSeed * 0.3;
@@ -147,7 +163,9 @@ ${foot ? `{
     diffuseColor.rgb = mix(diffuseColor.rgb, m.rgb * 0.62, soil);
     roughnessFactor = mix(roughnessFactor, ra.x, soil);
   }
-}` : ''}`)
+}` : ''}
+${SCORCH.replace('FIRE_HEIGHT', 'vWorld.y + 3.0')}`)
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gEmber;')
       .replace('#include <aomap_fragment>', CREASE);
   };
   material.customProgramCacheKey = () => `scan-${moss}-${foot}-${close}`;
@@ -198,7 +216,7 @@ ${sway > 0 ? `transformed.xz += vec2(sin(uTime * 0.9 + position.x * 0.2), cos(uT
 ${WORLD_VERTEX}
 ${wrapped ? 'vWrap = wrap; vAround = normalize(mat3(modelMatrix) * around);' : ''}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${WORLD_VARYING}\n${wrapped ? 'varying vec2 vWrap;\nvarying vec3 vAround;' : ''}\nuniform float uGlow;\nfloat gShade = 1.0;\nfloat gLit = 0.0;\n${SURFACE_GLSL}`)
+      .replace('#include <common>', `#include <common>\n${WORLD_VARYING}\n${wrapped ? 'varying vec2 vWrap;\nvarying vec3 vAround;' : ''}\nuniform float uGlow;\nfloat gShade = 1.0;\nvec3 gEmber = vec3(0.0);\nfloat gLit = 0.0;\n${SURFACE_GLSL}`)
       .replace('#include <map_fragment>', parting(part) + (baked ? 'vec4 base = texture2D(map, vMapUv);\ndiffuseColor.rgb *= base.rgb;\ngLit = base.a;' : ''))
       .replace('#include <roughnessmap_fragment>', `float roughnessFactor = 1.0;\n${baked ? 'gShade = texture2D(roughnessMap, vRoughnessMapUv).r;' : ''}`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
@@ -218,9 +236,10 @@ ${wrapped ? `
   roughnessFactor = ra.x;
   normal = normalize(normal + (viewMatrix * vec4(tilt * ${normal.toFixed(3)}, 0.0)).xyz);
 }
-${moss > 0 ? MOSS.replace('MOSSY', moss.toFixed(3)) : ''}`)
+${moss > 0 ? MOSS.replace('MOSSY', moss.toFixed(3)) : ''}
+${SCORCH.replace('FIRE_HEIGHT', wrapped ? '99.0' : 'vWorld.y + 6.0')}`)
       .replace('#include <emissivemap_fragment>', baked ? `
-totalEmissiveRadiance += vec3(0.1, 1.0, 0.42) * smoothstep(0.2, 0.9, gLit) * 1.9 * uGlow * (0.85 + 0.15 * sin(uTime * 1.1 + vWorld.y * 2.0));` : '')
+totalEmissiveRadiance += gEmber + mix(vec3(0.1, 1.0, 0.42), vec3(1.0, 0.24, 0.04), scorchAt(vWorld)) * smoothstep(0.2, 0.9, gLit) * 1.9 * uGlow * (0.85 + 0.15 * sin(uTime * 1.1 + vWorld.y * 2.0));` : 'totalEmissiveRadiance += gEmber;')
       .replace('uniform float uGlow;', 'uniform float uGlow;\nuniform float uTime;')
       .replace('#include <aomap_fragment>', CREASE);
   };

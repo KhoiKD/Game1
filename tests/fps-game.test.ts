@@ -4,6 +4,10 @@ import { FPS_SAVE_VERSION, newSave, parseSave, type FpsSave } from '../fps/src/g
 import type { Foe } from '../fps/src/game/foe';
 import { trailX } from '../fps/src/rules/valley';
 import * as THREE from 'three';
+import { loadShapes } from './fps-art';
+
+// Hits are judged against the posed models, so the real ones are used here too.
+loadShapes();
 
 const DT = 1 / 60;
 
@@ -28,6 +32,8 @@ function play(game: Game, options: BotOptions): void {
   const centre = new THREE.Vector3();
   let stuckAt = game.body.z;
   let side = 0;
+  let lastSide = 1;
+  let turnUntil = 0;
   for (let frame = 0; frame < options.maxSeconds * 60; frame++) {
     if (options.until?.(game) || game.phase === 'cleared') return;
     const input: Input = noInput();
@@ -60,10 +66,17 @@ function play(game: Game, options: BotOptions): void {
       lookAt(game, trailX(z) + side, game.eye.y, z);
       input.forward = 1;
       input.sprint = true;
+      // Held up by a wall or a pillar: walk along it.
+      input.right = Math.sign(side);
     }
-    if (frame % 60 === 59) {
-      side = stuckAt - body.z < 0.8 && !foe && !weakened ? (side <= 0 ? 8 : -8) : 0;
-      if (side !== 0) input.pressed.add('jump');
+    if (frame >= turnUntil && frame % 60 === 59) {
+      // No headway: go round one side for a while, and the other side next time.
+      const stuck = stuckAt - body.z < 0.8 && !foe && !weakened;
+      side = stuck ? (lastSide = -lastSide) * 8 : 0;
+      if (stuck) {
+        turnUntil = frame + 130;
+        input.pressed.add('jump');
+      }
       stuckAt = body.z;
     }
     game.step(input, DT);
@@ -173,7 +186,8 @@ describe('fighting', () => {
     const amounts: Record<string, number> = {};
     for (const [label, weak] of [['weak', true], ['body', false]] as const) {
       const { game, foe } = duel('a1', 8);
-      const ball = foe.creature.balls.find((b) => b.weak === weak && (weak || b.at.z > 0.5))!;
+      // The body shot goes to the tail, well behind the head.
+      const ball = weak ? foe.creature.balls.find((b) => b.weak)! : foe.creature.balls[foe.creature.balls.length - 2]!;
       foe.set('dormant', 0);
       foe.pose(0);
       const c = ball.part.localToWorld(ball.at.clone());

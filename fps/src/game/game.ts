@@ -169,15 +169,8 @@ export class Game {
   private readonly started = new Set<string>();
   private readonly announced = new Set<string>();
 
-  constructor(private saved: FpsSave = newSave('vanguard'), seed = Date.now(), readonly showcase = false) {
+  constructor(private saved: FpsSave = newSave('vanguard'), seed = Date.now()) {
     this.rng = createRng(seed);
-    if (showcase) {
-      // Only the first stretch of the valley, with the one weapon type that has its finished model.
-      const { valley } = this;
-      valley.areas = valley.areas.slice(0, 1);
-      valley.checkpoints = valley.checkpoints.slice(0, 2);
-      valley.caches = valley.caches.slice(0, 2).map((cache, i) => ({ ...cache, weapon: i === 0 ? 'bramble-repeater' : 'dusk-repeater' }));
-    }
     this.classDef = classDefs[saved.classId] ?? Object.values(classDefs)[0]!;
     this.run = createRunState(saved.inventory, saved.spirits, saved.xp);
     if (saved.run) {
@@ -298,7 +291,6 @@ export class Game {
     for (const area of this.valley.areas) this.spawnWave(area, 1);
     const { boss } = this.valley;
     this.syncBarriers();
-    if (this.showcase) return;
     const y = this.valley.ground.height(boss.x, boss.z);
     const komodrake = new Foe('boss', getBossStats(boss.kind), null, 1, true, { x: boss.x, y, z: boss.z });
     komodrake.yaw = Math.PI;
@@ -370,6 +362,7 @@ export class Game {
     for (const foe of this.foes) {
       think(this, foe, dt);
       this.moveFoe(foe, dt);
+      this.shoulder(foe, dt);
       this.tickFoe(foe);
       foe.pose(this.now);
     }
@@ -696,7 +689,7 @@ export class Game {
     if (drops) {
       this.events.emit('defeated', { ...foe.middle, element: foe.element, boss: foe.isBoss });
       const item = rollDropFor(foe.stats.dropTable, this.rng);
-      if (item) this.dropPod(this.showcase ? this.asRifle(item) : item, foe.x, foe.z);
+      if (item) this.dropPod(item, foe.x, foe.z);
     }
     if (this.level > levelBefore) this.events.emit('toast', { text: `Level ${this.level}`, tone: 'good' });
     this.refresh();
@@ -710,12 +703,6 @@ export class Game {
       }
     }
     if (foe.isBoss) this.clear();
-  }
-
-  /** The showcase turns every drop into a pulse rifle of the same rarity. */
-  private asRifle(item: WeaponInstance): WeaponInstance {
-    const rifles = weaponData.weapons.filter((w) => w.archetype === 'pulse-rifle');
-    return { ...item, baseId: rifles[Math.floor(this.rng() * rifles.length)]!.id, perks: rollPerks('pulse-rifle', item.rarity, lootRules, this.rng) };
   }
 
   private dropPod(item: WeaponInstance, x: number, z: number): void {
@@ -831,6 +818,28 @@ export class Game {
         foe.vy = 0;
       }
     } else foe.y += (ground - foe.y) * Math.min(1, dt * 12);
+  }
+
+  /** Big creatures are solid: the player is shouldered aside rather than ending up inside one. */
+  private shoulder(foe: Foe, dt: number): void {
+    if (foe.mode === 'gone' || foe.mode === 'emerging' || foe.radius < 0.8) return;
+    const { body } = this;
+    if (body.y > foe.top || body.y + PLAYER.height < foe.y + foe.creature.height * foe.scale * 0.12) return;
+    // A long body is a line from shoulders to hips; a round one is a point.
+    const long = foe.isBoss ? foe.radius * 1.15 : 0;
+    const ax = -Math.sin(foe.yaw);
+    const az = -Math.cos(foe.yaw);
+    const along = clamp((body.x - foe.x) * ax + (body.z - foe.z) * az, -long, long);
+    const dx = body.x - (foe.x + ax * along);
+    const dz = body.z - (foe.z + az * along);
+    const d = Math.hypot(dx, dz);
+    const room = foe.radius * 0.72 + PLAYER.radius;
+    if (d >= room) return;
+    // Quick, but never a jump; from dead centre, out to one side.
+    const push = Math.min(room - d, 15 * dt);
+    const [nx, nz] = d > 0.05 ? [dx / d, dz / d] : [-az, ax];
+    const out = this.valley.world.pushOut(body.x + nx * push, body.z + nz * push, body.y, body.y + PLAYER.height, PLAYER.radius, 0.5);
+    this.body = { ...body, x: out.x, z: out.z };
   }
 
   telegraph(foe: Foe): void {
@@ -1071,10 +1080,6 @@ export class Game {
       this.restore();
       this.store();
       this.events.emit('checkpoint', { x: point.x, y: this.body.y, z: point.z });
-      if (this.showcase && point.id === 'narrows') {
-        this.clear();
-        return;
-      }
       this.events.emit('toast', { text: fresh ? `${point.name}: checkpoint reached` : 'Progress secured', tone: 'good' });
     }
   }

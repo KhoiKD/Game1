@@ -25,6 +25,3 @@ export const DETAILS: Record<DetailName, Detail> = {
   medium: { pixelRatio: 1, shadows: 1536, shadowFar: 85, bloom: true, samples: 4, occlusion: true, shafts: 14, grass: 38000, foliage: 0.7, motes: 240, near: 16 },
   low: { pixelRatio: 0.75, shadows: 1024, shadowFar: 60, bloom: true, samples: 0, occlusion: false, shafts: 0, grass: 9000, foliage: 0.4, motes: 80, near: 7 },
 };
-
-/** Scenery is dressed this far down the valley; past it there is only bare ground. */
-export const DRESSED_Z = -150;

@@ -3,8 +3,9 @@ import { BOUNDS, beyondFloor, centreX, trailX, type Valley } from '../rules/vall
 import { fbm2, hash2, noise2, smoothstep } from '../rules/noise';
 import { LAYER } from './library';
 import { sharedTime } from './materials';
+import { dryness } from './water';
 import { LEAF_LIGHT, SURFACE_GLSL, surfaceUniforms } from './surfaces';
-import { DRESSED_Z, type Detail } from './quality';
+import type { Detail } from './quality';
 
 /** How green a spot is: 0 on the trail, cliffs, and scorched ground; 1 in open meadow. */
 export function lushness(x: number, z: number): number {
@@ -28,11 +29,11 @@ export function createGround(valley: Valley): THREE.Mesh {
       const z = BOUNDS.z0 + j;
       // Behind the scanned cliffs the bare slope drops out of sight; what the player stands on is untouched.
       const out = beyondFloor(x, z);
-      const sunk = z > DRESSED_Z ? smoothstep(2.4, 6, out) * (1 - smoothstep(12, 14, out)) * 13 + smoothstep(16, 18, out) * (1 - smoothstep(27, 31, out)) * 9 : 0;
+      const sunk = smoothstep(2.4, 6, out) * (1 - smoothstep(12, 14, out)) * 13 + smoothstep(16, 18, out) * (1 - smoothstep(27, 31, out)) * 9;
       positions.set([x, data[k]! - sunk, z], k * 3);
       const scorched = smoothstep(-238, -264, z + (noise2(x * 0.2, z * 0.2) - 0.5) * 16);
       const trail = 1 - smoothstep(1.0, 3.6, Math.abs(x - trailX(z)) + (noise2(x * 0.5, z * 0.5) - 0.5) * 2.4);
-      mix.set([lushness(x, z), scorched, trail * (beyondFloor(x, z) < 2 ? 1 : 0)], k * 3);
+      mix.set([lushness(x, z) * dryness(z, data[k]!), scorched, trail * (beyondFloor(x, z) < 2 ? 1 : 0)], k * 3);
     }
   }
   const index = new Uint32Array((nx - 1) * (nz - 1) * 6);
@@ -153,7 +154,7 @@ export class Grass {
         const k = j * ground.nx + i;
         const x = BOUNDS.x0 + i;
         const z = BOUNDS.z0 + j;
-        let lush = lushness(x, z);
+        let lush = lushness(x, z) * dryness(z, ground.data[k]!);
         for (const prop of valley.props) {
           const s = prop.solid;
           if (prop.kind === 'barrier' || Math.abs(s.x - x) > 12 || Math.abs(s.z - z) > 12) continue;

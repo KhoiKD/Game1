@@ -9,8 +9,6 @@ import type { Inventory } from '../../../src/systems/inventory';
  * never touch a side-scroller save. It stores only what a checkpoint banked.
  */
 export const FPS_SAVE_KEY = 'tamerunner-fps-save';
-/** The showcase of the rebuilt first area is a separate, shorter run with a save of its own. */
-export const SHOWCASE_SAVE_KEY = 'tamerunner-showcase-save';
 export const FPS_SAVE_VERSION = 1;
 
 export interface FpsSave {
@@ -27,13 +25,6 @@ export interface FpsSave {
 
 export function newSave(classId: string): FpsSave {
   return { version: FPS_SAVE_VERSION, classId, inventory: starterInventory(), spirits: emptyCollection(), xp: 0, clears: 0, bestSeconds: null, run: null };
-}
-
-/** A showcase run starts with the Field Carbine alone. */
-export function showcaseSave(classId: string): FpsSave {
-  const save = newSave(classId);
-  const items = save.inventory.items.filter((item) => item.baseId === 'field-carbine');
-  return { ...save, inventory: { ...save.inventory, items, equipped: save.inventory.equipped.map((_, i) => items[i]?.uid ?? null) } };
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -67,17 +58,17 @@ export function parseSave(raw: string | null): FpsSave | null {
   }
 }
 
-export function loadSave(key = FPS_SAVE_KEY): FpsSave | null {
+export function loadSave(): FpsSave | null {
   try {
-    return parseSave(localStorage.getItem(key));
+    return parseSave(localStorage.getItem(FPS_SAVE_KEY));
   } catch {
     return null; // Storage can be unavailable; the game still plays.
   }
 }
 
-export function storeSave(save: FpsSave, key = FPS_SAVE_KEY): void {
+export function storeSave(save: FpsSave): void {
   try {
-    localStorage.setItem(key, JSON.stringify(save));
+    localStorage.setItem(FPS_SAVE_KEY, JSON.stringify(save));
   } catch {
     // Progress lasts until the page closes.
   }

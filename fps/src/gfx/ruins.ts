@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { createRng, type Rng } from '../../../src/util/rng';
 import { fbm2 } from '../rules/noise';
 import { beyondFloor, centreX, type Prop, type Valley } from '../rules/valley';
+import { MOUTH } from './kiln';
 import { LAYER, library } from './library';
 import { sharedTime } from './materials';
 import { Scatter } from './scatter';
@@ -113,22 +114,26 @@ export class Ruins {
   private readonly bark = layerMaterial({ layer: LAYER.bark, wrapped: true, tint: 0xa89684, moss: 0.95, normal: 1.6 });
   private readonly thorn = layerMaterial({ layer: LAYER.shell, wrapped: true, tint: 0x6b5138, normal: 0.6 });
   private readonly young = layerMaterial({ layer: LAYER.flesh, wrapped: true, tint: 0x5c6a34, normal: 0.8 });
+  private readonly roots = new THREE.Group();
   private readonly brambles = new Map<string, { group: THREE.Group; sap: THREE.ShaderMaterial; open: number; y: number }>();
 
-  constructor(valley: Valley, endZ: number) {
-    const props = valley.props.filter((prop) => prop.solid.z > endZ - 6);
+  constructor(valley: Valley) {
+    const { props } = valley;
     this.buildStones(valley, props);
     this.buildRocks(props);
     for (const prop of props) if (prop.kind === 'barrier') this.addBramble(prop);
-    this.addArches(valley, endZ);
+    this.addArches(valley);
+    this.addRootgate(valley);
   }
 
   /** Withers a barrier (or, after a retreat, grows it back). */
-  update(opened: (id: string) => boolean, dt: number): void {
+  update(opened: (id: string) => boolean, dt: number, eye: THREE.Vector3): void {
+    // Too deep in the haze to make out.
+    this.roots.visible = eye.z < -60;
     for (const [id, b] of this.brambles) {
       const target = opened(id) ? 1 : 0;
       b.open += Math.max(-dt * 2, Math.min(dt * 0.45, target - b.open));
-      b.group.visible = b.open < 0.995;
+      b.group.visible = b.open < 0.995 && Math.abs(b.group.position.z - eye.z) < 170;
       b.group.position.y = b.y - b.open * b.open * 9;
       b.group.scale.set(1 + b.open * 0.1, 1 - b.open * 0.45, 1);
       b.sap.uniforms.uGlow!.value = target === 1 ? Math.max(0, 1 - b.open * 1.6) * 5 : 1;
@@ -175,7 +180,7 @@ export class Ruins {
   }
 
   /** Thornway's landmark: brambles as thick as towers, arching from cliff to cliff. */
-  private addArches(valley: Valley, endZ: number): void {
+  private addArches(valley: Valley): void {
     const spans = [
       { z: -30, lean: 12, high: 22, r: 1.35, seed: 5 },
       { z: -58, lean: -26, high: 33, r: 1.0, seed: 14 },
@@ -183,8 +188,9 @@ export class Ruins {
       { z: -104, lean: 8, high: 22, r: 1.2, seed: 21 },
       { z: -150, lean: 20, high: 32, r: 2.3, seed: 33 },
       { z: -186, lean: -10, high: 28, r: 1.6, seed: 41 },
-      { z: -232, lean: 9, high: 26, r: 2.1, seed: 57 },
-    ].filter((s) => s.z > endZ - 30);
+      { z: -230, lean: 9, high: 25, r: 3.1, seed: 57 },
+      { z: -235, lean: -11, high: 20, r: 1.7, seed: 63 },
+    ];
     for (const span of spans) {
       const rng = createRng(span.seed);
       const cx = centreX(span.z);
@@ -234,6 +240,57 @@ export class Ruins {
       this.part(green, this.young);
       this.part(sap, sapMaterial(1.6), this.group, false);
     }
+  }
+
+  /** Rootgate's landmark: a tangle of roots pouring over both cliffs and into the ground, with the way on between them. */
+  private addRootgate(valley: Valley): void {
+    const rng = createRng(8086);
+    const wood: THREE.BufferGeometry[] = [];
+    const green: THREE.BufferGeometry[] = [];
+    const sap: THREE.BufferGeometry[] = [];
+    const at = (side: number, z: number, beyond: number): THREE.Vector3 => {
+      let x = centreX(z);
+      while (beyondFloor(x, z) < beyond && Math.abs(x - centreX(z)) < 80) x += side * 0.5;
+      return new THREE.Vector3(x, valley.ground.height(x, z), z);
+    };
+    for (const side of [1, -1]) {
+      for (let i = 0; i < 9; i++) {
+        const z = -231 - rng() * 7;
+        const reach = -231 + (rng() - 0.28) * 34;
+        const r = 0.45 + rng() ** 2 * 1.25;
+        const top = at(side, z, 17 + rng() * 5);
+        const brow = at(side, z + (reach - z) * 0.3, 10 + rng() * 2);
+        const wall = at(side, z + (reach - z) * 0.6, 4.5);
+        const foot = at(side, reach, 1.6 + rng());
+        const end = at(side, reach + (rng() - 0.3) * 7, 0.7);
+        const points = [
+          top.clone().add(new THREE.Vector3(side * 6, 7 + rng() * 4, 0)), top.clone().add(new THREE.Vector3(0, 3.5 + rng() * 3, 0)), brow.clone().add(new THREE.Vector3(-side * 2.6, 3 + rng() * 2, 0)),
+          wall.clone().add(new THREE.Vector3(-side * 2.2, 2.6, 0)), foot.clone().add(new THREE.Vector3(-side * 0.4, r * 0.55, 0)), end.clone().add(new THREE.Vector3(0, -r * 0.8, 0)),
+        ];
+        const vine: Vine = { points, radius: (t) => r * (1.2 - t * 0.75), sides: 18, steps: 70, gnarl: 0.26, seed: i + side * 20 };
+        wood.push(vineGeometry(vine));
+        // Rootlets split off near the ground.
+        const curve = new THREE.CatmullRomCurve3(points);
+        for (let k = 0; k < 3; k++) {
+          const from = curve.getPointAt(0.62 + rng() * 0.25);
+          const to = at(side, from.z + (rng() - 0.5) * 9, 1 + rng() * 1.5);
+          wood.push(vineGeometry({ points: [from, from.clone().lerp(to, 0.5).add(new THREE.Vector3(0, 0.7, 0)), to.add(new THREE.Vector3(0, -0.2, 0))], radius: (t) => r * 0.34 * (1.1 - t), sides: 9, steps: 20, gnarl: 0.2, seed: k + i }));
+        }
+        if (i % 2 === 0) sap.push(vineGeometry({ points: Array.from({ length: 24 }, (_, k) => {
+          const t = 0.05 + (k / 23) * 0.85;
+          const thick = vine.radius(t) * 1.04;
+          const a = side * 0.7 + Math.sin(k * 0.5) * 0.5;
+          return curve.getPointAt(t).add(new THREE.Vector3(-side * Math.cos(a) * thick, Math.abs(Math.sin(k * 0.3)) * thick * 0.3, Math.sin(Math.abs(a)) * thick));
+        }), radius: () => 0.04, sides: 5, steps: 80, gnarl: 0 }));
+        const hang = curve.getPointAt(0.3 + rng() * 0.2);
+        const drop = 4 + rng() * 6;
+        green.push(vineGeometry({ points: [hang, hang.clone().add(new THREE.Vector3(-side * 0.5, -drop * 0.5, 0.3)), hang.clone().add(new THREE.Vector3(-side * 0.8, -drop, 0))], radius: (t) => 0.09 * (1.1 - t), sides: 6, steps: 18, gnarl: 0.1 }));
+      }
+    }
+    this.group.add(this.roots);
+    this.part(wood, this.bark, this.roots);
+    this.part(green, this.young, this.roots);
+    this.part(sap, sapMaterial(1.8), this.roots, false);
   }
 
   /** Walls, pillars, steps, and standing stones, assembled from sculpted pieces. */
@@ -345,6 +402,25 @@ export class Ruins {
         default:
       }
     }
+    // The mouth of the Kiln: two rings of wedge stones round the furnace, a sill, and a standing stone at either hand.
+    const rng = createRng(1999);
+    const lay = (name: string, x: number, y: number, z: number, w: number, tall: number, d: number, turn: number, loose = 0.03): void => {
+      const spin = new THREE.Quaternion().setFromEuler(new THREE.Euler((rng() - 0.5) * loose, (rng() - 0.5) * loose, turn + (rng() - 0.5) * loose));
+      put(name, new THREE.Matrix4().compose(new THREE.Vector3(MOUTH.x + x, MOUTH.y + y, MOUTH.z + z), spin, new THREE.Vector3(w, tall, d)));
+    };
+    for (const [ring, inner, tall, deep] of [[0, MOUTH.r - 0.35, 1.9, 3.4], [1, MOUTH.r + 1.5, 1.6, 2.3]] as const) {
+      const from = -0.62;
+      const to = Math.PI + 0.62;
+      const count = Math.round(((to - from) * (inner + tall / 2)) / 1.75);
+      for (let i = 0; i < count; i++) {
+        if (ring === 1 && rng() < 0.16) continue;
+        const a = from + ((i + 0.5) / count) * (to - from);
+        const r = inner + tall / 2 + (ring === 1 ? (rng() - 0.4) * 0.4 : 0);
+        lay(`block${Math.floor(rng() * 5)}`, Math.cos(a) * r, Math.sin(a) * r, 0.9 + ring * 0.2 + rng() * 0.35, ((to - from) * (inner + tall / 2)) / count, tall, deep, a - Math.PI / 2);
+      }
+    }
+    for (let i = -4; i <= 4; i++) for (let row = 0; row < 3; row++) lay(`block${Math.floor(rng() * 5)}`, i * 1.75 + (row % 2) * 0.8, -MOUTH.r * 0.5 - 0.5 - row * 1.1, 1.3 + row * 0.7 + rng() * 0.3, 1.72, 1.15, 3, 0);
+    for (const side of [1, -1]) lay('standing', side * (MOUTH.r + 5.6), 0.9, 3.2, 5.4, 5.6, 4.6, side * -0.05, 0.02);
     const material = layerMaterial({ layer: LAYER.lichen, sculpt: 'stones', scale: 0.46, moss: 0.85, tint: 0xe4dccf, normal: 0.9 });
     for (const [name, list] of placed) {
       const near = pieces[names.indexOf(name)]!;

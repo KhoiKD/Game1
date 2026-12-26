@@ -3,17 +3,18 @@ import { loadFonts } from '../../src/ui/fonts';
 import { Sound } from './audio/sound';
 import { Controls } from './controls';
 import { Game } from './game/game';
-import { SHOWCASE_SAVE_KEY, loadSave, showcaseSave, storeSave, type FpsSave } from './game/save';
+import { loadSave, newSave, storeSave, type FpsSave } from './game/save';
 import type { Foe } from './game/foe';
 import { ELEMENT_COLOR, STATUS_COLOR } from '../../src/ui/elementColors';
 import { activeStatuses } from '../../src/systems/status';
-import { buildCreature } from './gfx/creatures';
+import { prepareArms } from './gfx/arms';
 import { Effects } from './gfx/effects';
 import { Hand } from './gfx/hand';
 import type { RigMaterial } from './gfx/rigs';
 import type { DetailName } from './gfx/quality';
 import { library } from './gfx/library';
 import { View } from './gfx/view';
+import { wet } from './gfx/water';
 import { eyeHeight } from './rules/movement';
 import { GUN_FEEL } from './tuning';
 import { loadSettings, storeSettings, type FpsSettings } from './settings';
@@ -45,7 +46,7 @@ class App {
   private effects!: Effects;
   private hand!: Hand;
   private hud!: Hud;
-  private save: FpsSave | null = loadSave(SHOWCASE_SAVE_KEY);
+  private save: FpsSave | null = loadSave();
   private mode: Mode = 'title';
   private last = performance.now();
   private spare = 0;
@@ -64,7 +65,7 @@ class App {
 
   constructor() {
     document.getElementById('hud')!.append(this.hudCanvas);
-    this.game = new Game(this.save ?? showcaseSave('vanguard'), Date.now(), true);
+    this.game = new Game(this.save ?? newSave('vanguard'), Date.now());
     this.view = new View(this.canvas, this.game.valley, this.settings.detail === 'auto' ? 'medium' : this.settings.detail);
     this.stageGame();
     this.controls.onKey = (code) => this.key(code);
@@ -84,16 +85,15 @@ class App {
   /** Builds every shader while the loading screen is still up, draws one hidden frame, and opens the title. */
   async start(): Promise<void> {
     const { view, game } = this;
-    // A creature that only appears later is shown once here, so its first entrance is smooth.
-    const extra = [buildCreature('ember-fireant', 1, false)];
-    for (const { root } of extra) view.scene.add(root);
+    // Creatures and weapons that only turn up later are made ready now, so nobody's entrance stutters.
     for (const foe of game.foes) this.dress(foe);
+    prepareArms();
     this.hand.update(1 / 60, view.camera, view.handCamera, this.effects.muzzle);
     await view.renderer.compileAsync(view.scene, view.camera);
     await view.renderer.compileAsync(view.handScene, view.handCamera);
+    for (const texture of library.pictures()) view.renderer.initTexture(texture);
     this.drift();
     view.render(1 / 60);
-    for (const { root } of extra) root.removeFromParent();
     this.openTitle();
     this.last = performance.now();
     requestAnimationFrame((t) => this.frame(t));
@@ -115,7 +115,7 @@ class App {
     this.stage.push(this.effects.group);
     game.onSave = (save) => {
       this.save = save;
-      storeSave(save, SHOWCASE_SAVE_KEY);
+      storeSave(save);
     };
     const { events } = game;
     const bump = (amount: number): void => {
@@ -134,6 +134,10 @@ class App {
     });
     events.on('explosion', () => (this.punch = 1));
     this.hand.onBeat = (beat) => this.sound.reloadBeat(beat);
+    events.on('step', () => {
+      const { x, y, z } = game.body;
+      if (wet(z, y)) this.effects.splash({ x, y, z }, 0.7);
+    });
     events.on('land', (e) => bump(Math.min(0.25, e.speed * 0.012)));
     events.on('bossWake', () => bump(0.7));
     events.on('cleared', () => (this.clearedAt = performance.now()));
@@ -145,8 +149,8 @@ class App {
 
   private startRun(save: FpsSave): void {
     this.save = save;
-    storeSave(save, SHOWCASE_SAVE_KEY);
-    this.game = new Game(save, Date.now(), true);
+    storeSave(save);
+    this.game = new Game(save, Date.now());
     this.mode = 'menu';
     this.stageGame();
     this.lock();
@@ -160,7 +164,7 @@ class App {
     this.sound.hush(false);
     this.screens.title(this.save, {
       resume: () => this.startRun(this.save!),
-      fresh: () => this.screens.classes(this.save !== null, (id) => this.startRun(showcaseSave(id)), () => this.openTitle()),
+      fresh: () => this.screens.classes(this.save !== null, (id) => this.startRun(newSave(id)), () => this.openTitle()),
       settings: () => this.openSettings(false),
     });
   }
@@ -224,7 +228,7 @@ class App {
       loadout: () => this.openLoadout(() => this.lock()),
       quit: () => {
         // What the last checkpoint banked is already stored.
-        this.save = loadSave(SHOWCASE_SAVE_KEY) ?? this.save;
+        this.save = loadSave() ?? this.save;
         this.openTitle();
       },
     });
@@ -334,7 +338,7 @@ class App {
     }
     this.leaving = this.leaving.filter((ghost) => this.fadeOut(ghost, dt));
     this.effects.update(dt, view.camera.position, this.spare / STEP, this.canvas.height);
-    view.ruins.update((id) => game.barrierOpen(id), dt);
+    view.ruins.update((id) => game.barrierOpen(id), dt, view.camera.position);
     const u = view.pipeline.uniforms;
     this.hurt = Math.max(0, this.hurt - dt * 1.9);
     const frail = game.phase === 'play' && game.vitals.shield <= 0 ? 0.18 + (game.vitals.hp <= 2 ? 0.2 : 0) : 0;
@@ -440,7 +444,14 @@ class App {
     const struck = Math.max(0, 1 - (game.now - foe.hitAt) / 110);
     const pulse = 0.5 + 0.5 * Math.sin(game.now / 90);
     const warning = foe.mode === 'tell' || foe.stoodUp;
-    fx.uGlow.value = foe.weakened && !foe.stoodUp ? 0.25 : 1;
+    for (const at of foe.creature.falls.splice(0)) {
+      if (away > 45) continue;
+      this.effects.footfall(at, foe.isBoss);
+      this.sound.footfall(at, foe.isBoss);
+      if (foe.isBoss) this.shake = Math.min(1, this.shake + 0.3 * Math.max(0, 1 - away / 26));
+    }
+    if (foe.isBoss && this.mode === 'play' && !foe.weakened) this.effects.smoulder(foe, 1 / 60);
+    fx.uGlow.value = foe.weakened && !foe.stoodUp ? 0.25 : 1 + foe.creature.heat * 1.4;
     if (struck > 0) {
       fx.uWash.value.copy(WHITE);
       fx.uWashAmount.value = struck * (foe.isBoss ? 0.08 : 'uGone' in fx ? 0.07 : 0.28);

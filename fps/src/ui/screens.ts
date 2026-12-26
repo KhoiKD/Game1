@@ -8,7 +8,7 @@ import { ELEMENT_COLOR, css } from '../../../src/ui/elementColors';
 import { RARITY_COLOR, capitalize } from '../../../src/ui/rarity';
 import type { Game } from '../game/game';
 import type { FpsSave } from '../game/save';
-import { ARMOUR } from '../gfx/guns';
+import { ARMOUR } from '../gfx/arms';
 import type { FpsSettings } from '../settings';
 
 type Child = Node | string | null | false;
@@ -66,7 +66,7 @@ export class Screens {
     this.show(
       el('div', { class: 'title still' },
         el('h1', {}, 'Tamerunner'),
-        el('p', {}, 'The first fight of Thornway, rebuilt.'),
+        el('p', {}, 'Cross Thornway on foot, bind its creatures, and take the Kiln from Komodrake.'),
         el('p', { class: 'note' }, 'This needs a computer with a keyboard and mouse. Open the same page there to play.'),
       ),
       false,
@@ -89,7 +89,7 @@ export class Screens {
     this.show(
       el('div', { class: 'title' },
         el('h1', {}, 'Tamerunner'),
-        el('p', {}, 'The first fight of Thornway, rebuilt. Go down to the Bramble Shelf, bring its creatures down, and bind their spirits.'),
+        el('p', {}, 'Cross Thornway on foot. Bring its creatures down, bind their spirits, and take the Kiln from Komodrake.'),
         el('div', { class: 'stack' },
           save && el('button', { class: 'main', click: on.resume }, save.run ? 'Continue' : 'Enter the valley'),
           el('button', { class: save ? '' : 'main', click: on.fresh }, save ? 'Start over' : 'Begin'),
@@ -249,11 +249,12 @@ export class Screens {
 
   cleared(game: Game, best: number | null, on: { again(): void; loadout(): void; title(): void }): void {
     const { stats } = game;
+    const boss = game.run.spirits.spirits.some((s) => s.boss);
     const stat = (value: string, label: string): HTMLElement => el('div', {}, el('b', {}, value), label);
     this.show(
       el('div', { class: 'sheet narrow' },
-        el('h2', {}, 'The Bramble Shelf is clear'),
-        el('p', {}, 'This is as far as the rebuilt valley goes. The rest of Thornway still has its old look.'),
+        el('h2', {}, 'Thornway is yours'),
+        el('p', {}, boss ? 'Komodrake\'s spirit walks with you now.' : 'Komodrake got away this time. Bind it on another run to keep its spirit.'),
         el('div', { class: 'stats' },
           stat(clock(stats.seconds), best !== null && best < stats.seconds ? `Time (best ${clock(best)})` : 'Time, your best yet'),
           stat(String(stats.captures), 'Creatures bound'),
