@@ -58,7 +58,7 @@ class Model:
     def build(s, name, lo, hi, voxel, tris, size, sigma=.03, eps=None, quality=(84, 90, 82), fine_mesh=False, extra=None):
         import fast_simplification, xatlas
         from skimage.measure import marching_cubes
-        t0 = time.time(); eps = eps or max(.0006, voxel * .18); A = s.arrays(); f = lambda a: a.ctypes.data_as(C.POINTER(C.c_float))
+        LIB.tune(C.c_float(min(.012, voxel * 1.1)), C.c_float(min(.0022, voxel * .45))); t0 = time.time(); eps = eps or max(.0006, voxel * .18); A = s.arrays(); f = lambda a: a.ctypes.data_as(C.POINTER(C.c_float))
         lo, hi = np.array(lo, float), np.array(hi, float); n = np.ceil((hi - lo) / voxel).astype(int) + 1; g = np.empty((n[2], n[1], n[0]), np.float32)
         LIB.fill(*A, int(n[0]), int(n[1]), int(n[2]), F3(*lo), C.c_float(voxel), int(fine_mesh), f(g))
         v, fc, _, _ = marching_cubes(g, 0); v = (v[:, ::-1] * voxel + lo).astype(np.float32); fc = fc.astype(np.int32)

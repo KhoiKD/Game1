@@ -43,11 +43,15 @@ static float detail(int type,V q,float f){float f2;V a;
     case 5: {float w=fbm((V){q.x*f*.3f,q.y*f*.3f,q.z*f*.3f},2);return .8f*sinf((q.z*f+w*5))*.5f+.3f*(fbm((V){q.x*f,q.y*f,q.z*f},2)-.5f);} // wrinkles across
     case 6: {a=(V){q.x*f,q.y*f,q.z*f};return .5f*(fbm(a,2)-.5f)-.5f*powf(clampf(fbm((V){a.x*.23f,a.y*2.1f,a.z*.31f},3)*2-1.05f,0,1),.5f);} // worn metal: dents and scores
     case 7: {float x=q.x*f,z=q.z*f;return .5f*(cosf(x*6.283f)*cosf(z*6.283f));}             // woven grip
+    case 8: {float w=fbm((V){q.x*f*.21f,q.y*f*.21f,q.z*f*.21f},2)*1.6f;a=(V){q.x*f+w,q.y*f+w,q.z*f*.82f};float d=cells(a,&f2);float r=clampf((f2-d)*2.1f,0,1);return sqrtf(r)*1.15f-.75f+.22f*(fbm((V){a.x*3,a.y*3,a.z*3},2)-.5f)-.25f*expf(-d*d*30);} // reptile scales, each a small dome with a pit
   } return 0;}
 static float cone(V q,float h,float r1,float r2){float x=sqrtf(q.x*q.x+q.y*q.y),y=q.z,b=(r1-r2)/h;b=clampf(b,-.98f,.98f);float a=sqrtf(1-b*b),k=y*a-x*b; // along the slant
   float kk=-x*b+y*a;(void)k; if(kk<0)return sqrtf(x*x+y*y)-r1; if(kk>a*h)return sqrtf(x*x+(y-h)*(y-h))-r2; return x*a+y*b-r1;}
 static float poly2(const float*v,int n,float px,float py){float d=1e9f,s=1;for(int i=0,j=n-1;i<n;j=i,i++){float ex=v[2*j]-v[2*i],ey=v[2*j+1]-v[2*i+1],wx=px-v[2*i],wy=py-v[2*i+1];float t=clampf((wx*ex+wy*ey)/(ex*ex+ey*ey+1e-12f),0,1);float bx=wx-ex*t,by=wy-ey*t;d=fminf(d,bx*bx+by*by);
     int c1=py>=v[2*i+1],c2=py<v[2*j+1],c3=ex*wy>ey*wx;if((c1&&c2&&c3)||(!c1&&!c2&&!c3))s=-s;}return s*sqrtf(d);}
+// How far a cut's own colour reaches from its edge, and how softly two materials meet, in metres. Small models need finer lines.
+static float CUT=.012f,BLEND=.0022f;
+void tune(float cut,float blend){CUT=cut;BLEND=blend;}
 static float smin(float a,float b,float k){if(k<=1e-6f)return fminf(a,b);float h=fmaxf(k-fabsf(a-b),0)/k;return fminf(a,b)-h*h*k*.25f;}
 static V local(const Prim*q,V p){p.x-=q->t[0];p.y-=q->t[1];p.z-=q->t[2];const float*R=q->R;return (V){R[0]*p.x+R[1]*p.y+R[2]*p.z,R[3]*p.x+R[4]*p.y+R[5]*p.z,R[6]*p.x+R[7]*p.y+R[8]*p.z};}
 static float shape(const Scene*S,const Prim*q,V l){float d;const float*p=q->p;
@@ -65,14 +69,15 @@ static float shape(const Scene*S,const Prim*q,V l){float d;const float*p=q->p;
   } return d;}
 // Distance at p using only the listed solids. Optionally records distance per bone and per material.
 static float eval(const Scene*S,const int*list,int n,V p,int fine,float*bone,float*mat){
-  float D=1e3f;int g=-1;float d=1e3f;
+  float D=1e3f;int g=-1;float d=1e3f,gm[32];if(mat)for(int i=0;i<S->nm;i++)gm[i]=1e3f;
   if(bone)for(int i=0;i<S->nb;i++)bone[i]=1e3f; if(mat)for(int i=0;i<S->nm;i++)mat[i]=1e3f;
   for(int i=0;i<=n;i++){const Prim*q=i<n?S->P+list[i]:0;
-    if(!q||q->group!=g){ if(g>=0)D=smin(D,d,S->G[g].k); if(!q)break; g=q->group;d=1e3f; }
+    if(!q||q->group!=g){ if(g>=0)D=smin(D,d,S->G[g].k); if(mat)for(int b=0;b<S->nm;b++){mat[b]=fminf(mat[b],gm[b]);gm[b]=1e3f;} if(!q)break; g=q->group;d=1e3f; }
     V l=local(q,p);float e=shape(S,q,l);
     if(fine&&e<.12f&&q->op==0){const Mat*m=S->M+q->mat;if(m->damp>0&&q->detail>0)e-=m->damp*q->detail*detail((int)m->dtype,(V){l.x+q->t[0]*3.1f,l.y+q->t[2]*1.7f,l.z},m->dfreq);}
-    if(q->op==0){d=smin(d,e,q->k);if(bone&&e<bone[q->bone])bone[q->bone]=e;if(mat&&e<mat[q->mat])mat[q->mat]=e;}
-    else if(q->op==1){float c=-e;d=-smin(-d,-c,q->k);if(mat&&-c*-1<mat[q->mat]&&fabsf(e)<.02f){float m=fabsf(e)*1.0f;if(m<mat[q->mat]&&d>-.004f)mat[q->mat]=m;}}
+    if(q->op==0){d=smin(d,e,q->k);if(bone&&e<bone[q->bone])bone[q->bone]=e;if(mat&&e<gm[q->mat])gm[q->mat]=e;}
+    // Where a solid has been cut away its colour goes with it: the cut shows its own, or whatever lies underneath.
+    else if(q->op==1){float c=-e;d=-smin(-d,-c,q->k);if(mat&&e<CUT*1.7f){float t=clampf(1.25f-e/CUT,0,1);if(t>0)for(int b=0;b<S->nm;b++)if(gm[b]<900)gm[b]=fmaxf(gm[b],0)+t*.05f;float m=fabsf(e);if(m<CUT*1.7f&&m<gm[q->mat])gm[q->mat]=m;}}
     else {D=smin(D,d,S->G[g].k);d=1e3f;float c=-e;D=-smin(-D,-c,q->k);if(mat&&fabsf(e)<mat[q->mat])mat[q->mat]=fabsf(e);}
   } return D;}
 typedef struct{const Scene*S;int nx,ny,nz;float o[3],h;float*out;int fine;int next;pthread_mutex_t mu;}Job;
@@ -111,7 +116,7 @@ static void*ptsT(void*a){Pts*J=a;const Scene*S=J->S;int*list=malloc(S->np*sizeof
         int m2=near(S,p,.34f,list);V up=fabsf(nrm.y)<.9f?(V){0,1,0}:(V){1,0,0};V a1=norm(cross(up,nrm)),a2=cross(nrm,a1);float occ=0;for(int r=0;r<9;r++){float an=r*2.399f,ra=r?sqrtf((r-.5f)/8)*.86f:0;V dir=norm(add(add(add((V){0,0,0},nrm,sqrtf(1-ra*ra)),a1,ra*cosf(an)),a2,ra*sinf(an)));float o=1;for(int k=1;k<6;k++){float h=.006f*powf(2.1f,k-1);float e=eval(S,list,m2,add(p,dir,h+.002f),0,0,0);o=fminf(o,clampf(.12f+e/h*1.15f,0,1));}occ+=o;}occ/=9;
         n=near(S,p,.09f,list);eval(S,list,n,p,0,0,mat);float m=1e3f;for(int b=0;b<S->nm;b++)m=fminf(m,mat[b]);
         float col[3]={0},ro=0,me=0,gl=0,ws=0,ed=0;V l=p;
-        for(int b=0;b<S->nm;b++){float w=mat[b]>900?0:expf(-(mat[b]-m)/.0022f);if(w<.004f)continue;const Mat*M=S->M+b;float mo=fbm((V){l.x*M->mott+b*9,l.y*M->mott,l.z*M->mott},4);float t=clampf((mo-.5f)*2.4f+.5f,0,1);
+        for(int b=0;b<S->nm;b++){float w=mat[b]>900?0:expf(-(mat[b]-m)/BLEND);if(w<.004f)continue;const Mat*M=S->M+b;float mo=fbm((V){l.x*M->mott+b*9,l.y*M->mott,l.z*M->mott},4);float t=clampf((mo-.5f)*2.4f+.5f,0,1);
           float hollow=clampf(-cv*1.5f,0,1);t=clampf(t+hollow*.6f,0,1);for(int c=0;c<3;c++)col[c]+=w*mixf(M->a[c],M->b[c],t);ro+=w*clampf(M->rough+(mo-.5f)*.25f+hollow*.15f,0.05f,1);me+=w*M->metal;gl+=w*M->glow;ed+=w*M->edge;ws+=w;}
         for(int c=0;c<3;c++)col[c]/=ws;ro/=ws;me/=ws;gl/=ws;ed/=ws;
         float wear=clampf(cv*1.7f-.12f,0,1)*ed*clampf(fbm((V){p.x*60,p.y*60,p.z*60},3)*2.6f-.6f,0,1);for(int c=0;c<3;c++){col[c]*=1-clampf(-cv,0,1)*.5f;col[c]=mixf(col[c],fminf(1,col[c]*1.6f+.16f),wear);}

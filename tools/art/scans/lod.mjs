@@ -1,7 +1,7 @@
 // Adds a simple version (fewer triangles over the same points) to each sculpted model.
 import fs from 'fs'; import { MeshoptSimplifier } from 'meshoptimizer'; await MeshoptSimplifier.ready;
 const A=process.env.ART_OUT ?? new URL('../../../fps/public/art/', import.meta.url).pathname; const T={u8:Uint8Array,i8:Int8Array,u16:Uint16Array,u32:Uint32Array};
-for (const [n,ratio] of Object.entries({stones:.11,ant:.16,twiglet:.16,snapsprout:.16})) {
+for (const [n,ratio] of Object.entries({stones:.11,ant:.16,twiglet:.16,snapsprout:.16,acornet:.16,quercor:.2,komodrake:.18})) {
   const f=fs.readFileSync(A+n+'.bin'); const b=f.buffer.slice(f.byteOffset,f.byteOffset+f.length); const L=new Uint32Array(b,0,1)[0]; const h=JSON.parse(new TextDecoder().decode(new Uint8Array(b,4,L))); const base=4+L;
   h.parts=h.parts.filter(p=>p[0]!=='far'); const get=k=>{const p=h.parts.find(p=>p[0]===k); return new T[p[1]](b.slice(base+p[3],base+p[3]+p[4]*T[p[1]].BYTES_PER_ELEMENT))};
   const q=get('position'); const pos=new Float32Array(q.length); for(let i=0;i<q.length;i++) pos[i]=h.min[i%3]+q[i]/65535*(h.max[i%3]-h.min[i%3]);
