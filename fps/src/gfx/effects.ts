@@ -320,6 +320,14 @@ void main() {
       this.dust.puff(e, 8, { size: 0.4, grow: 2.2, life: 1.3, speed: 1.4, spread: 1, thick: 0.5, tint: [0.2, 0.17, 0.14] });
       this.flash(e, tone(e.element), 26, 0.45);
     });
+    events.on('target', (e) => {
+      const eye = this.game.eye;
+      const d = Math.hypot(eye.x - e.x, eye.y - e.y, eye.z - e.z) || 1;
+      const back = { x: (eye.x - e.x) / d, y: (eye.y - e.y) / d + 0.5, z: (eye.z - e.z) / d };
+      p.burst(e, 22, new THREE.Color(2.6, 2.3, 1.7), { speed: 9 * e.radius + 2, size: 0.05, life: 0.4, toward: back, spread: 1.2 });
+      this.chips.fling(e, 14, back, 6 * e.radius + 2, Math.min(0.5, e.radius), new THREE.Color(0.86, 0.8, 0.68));
+      this.dust.puff(e, 3, { size: e.radius * 0.4, grow: 2.4, life: 0.6, speed: 1, toward: back, tint: [0.7, 0.64, 0.52], thick: 0.3 });
+    });
     events.on('land', (e) => {
       const { body } = this.game;
       if (e.speed > 7) this.dust.puff({ x: body.x, y: body.y + 0.08, z: body.z }, Math.min(10, Math.round(e.speed * 0.7)), { size: 0.25, grow: 2.4, life: 0.9, speed: 1.5, spread: 1.3, toward: { x: 0, y: 0.1, z: 0 }, thick: 0.4 });

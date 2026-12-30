@@ -7,6 +7,7 @@ import { fits, levelOf, slotList, slotOf, spiritContribution, spiritName } from 
 import { ELEMENT_COLOR, css } from '../../../src/ui/elementColors';
 import { RARITY_COLOR, capitalize } from '../../../src/ui/rarity';
 import type { Game } from '../game/game';
+import type { RangeResult } from '../game/range';
 import type { FpsSave } from '../game/save';
 import { ARMOUR } from '../gfx/arms';
 import type { FpsSettings } from '../settings';
@@ -20,6 +21,37 @@ const KEYS: [string, string][] = [
   ['C', 'Crouch, or slide from a sprint'], ['R', 'Reload'], ['1 2 3, wheel, or L', 'Switch weapon'], ['Q', 'Class ability'], ['E', 'Spirit ability'], ['Hold F', 'Bind a weakened creature'],
   ['H', 'Recentre eye aiming'], ['Tab', 'Loadout'], ['Esc or P', 'Pause'], ['M', 'Mute'],
 ];
+
+/** Every shot around one bullseye, so the cloud can be seen to tighten: gold rings before, green dots now. */
+function drawMisses(canvas: HTMLCanvasElement, before: RangeResult['beforeGaps'], after: RangeResult['afterGaps']): void {
+  const size = 220;
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = canvas.height = size * ratio;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(ratio, ratio);
+  ctx.translate(size / 2, size / 2);
+  const far = Math.max(60, ...before.map((g) => Math.hypot(g.x, g.y)));
+  const scale = (size / 2 - 8) / Math.min(far, 260);
+  ctx.strokeStyle = 'rgba(190, 226, 212, 0.25)';
+  for (const share of [1, 0.66, 0.33]) {
+    ctx.beginPath();
+    ctx.arc(0, 0, (size / 2 - 4) * share, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const dot = (gap: { x: number; y: number }, r: number, fill: boolean): void => {
+    const long = Math.hypot(gap.x, gap.y) * scale;
+    const cut = Math.min(1, (size / 2 - 6) / Math.max(1, long));
+    ctx.beginPath();
+    ctx.arc(gap.x * scale * cut, gap.y * scale * cut, r, 0, Math.PI * 2);
+    if (fill) ctx.fill();
+    else ctx.stroke();
+  };
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 1.5;
+  for (const gap of before) dot(gap, 4.5, false);
+  ctx.fillStyle = '#7ef7b4';
+  for (const gap of after) dot(gap, 4, true);
+}
 
 /** Full-screen menus. Each call replaces whatever was open. */
 export class Screens {
@@ -69,7 +101,7 @@ export class Screens {
   }
   private bar: HTMLElement | null = null;
 
-  title(save: FpsSave | null, eyes: boolean, on: { resume(): void; fresh(): void; settings(): void; eyes(): void }): void {
+  title(save: FpsSave | null, eyes: boolean, on: { resume(): void; fresh(): void; settings(): void; eyes(): void; practice(): void }): void {
     const best = save?.bestSeconds ? ` Best time ${clock(save.bestSeconds)}.` : '';
     this.show(
       el('div', { class: 'title' },
@@ -79,6 +111,7 @@ export class Screens {
           save && el('button', { class: 'main', click: on.resume }, save.run ? 'Continue' : 'Enter the valley'),
           el('button', { class: save ? '' : 'main', click: on.fresh }, save ? 'Start over' : 'Begin'),
           el('button', { click: on.eyes }, eyes ? 'Turn off eye aiming' : 'Aim with your eyes'),
+          el('button', { click: on.practice }, 'Eye target practice'),
           el('button', { click: on.settings }, 'Settings and controls'),
         ),
         save && el('p', { class: 'note' }, `${classDefs[save.classId]!.name}, ${save.spirits.spirits.length} spirits, ${save.clears} ${save.clears === 1 ? 'clear' : 'clears'}.${best}`),
@@ -107,7 +140,7 @@ export class Screens {
     );
   }
 
-  pause(settings: FpsSettings, inRun: boolean, eyes: boolean, on: { change(next: FpsSettings): void; resume(): void; loadout(): void; quit(): void; eyes(): void }): void {
+  pause(settings: FpsSettings, inRun: boolean, eyes: { on: boolean; kept: boolean }, on: { change(next: FpsSettings): void; resume(): void; loadout(): void; quit(): void; eyes(): void; forget(): void }): void {
     let current = settings;
     const change = (patch: Partial<FpsSettings>): void => on.change((current = { ...current, ...patch }));
     const slider = (label: string, key: 'look' | 'fov' | 'music' | 'sfx' | 'eyeSpeed' | 'eyeHelp', min: number, max: number, step: number, format: (v: number) => string): Child[] => {
@@ -132,8 +165,8 @@ export class Screens {
         el('p', {}, inRun ? 'Leaving returns you to the last checkpoint next time.' : 'Changes apply at once.'),
         el('div', { class: 'settings' },
           ...slider('Mouse sensitivity', 'look', 0.2, 3, 0.05, (v) => v.toFixed(2)),
-          el('span', {}, 'Eye aiming'), el('span', {}, el('button', { class: 'small', id: 'eyes', click: on.eyes }, eyes ? 'Turn off' : 'Set up')), el('output', {}, eyes ? 'On' : 'Off'),
-          ...(eyes ? [
+          el('span', {}, 'Eye aiming'), el('span', { class: 'pair' }, el('button', { class: 'small', id: 'eyes', click: on.eyes }, eyes.on ? 'Turn off' : 'Set up'), eyes.kept && el('button', { class: 'small', click: on.forget }, 'Forget my eyes')), el('output', {}, eyes.on ? 'On' : 'Off'),
+          ...(eyes.on ? [
             ...slider('Eye sensitivity', 'eyeSpeed', 0.25, 2, 0.05, (v) => v.toFixed(2)),
             ...slider('Eye pull toward creatures', 'eyeHelp', 0, 1, 0.05, percent),
           ] : []),
@@ -236,6 +269,54 @@ export class Screens {
       ),
       true,
     );
+  }
+
+  /** Practice stopped halfway. */
+  rest(on: { resume(): void; quit(): void }): void {
+    this.show(
+      el('div', { class: 'sheet narrow' },
+        el('h2', {}, 'Practice paused'),
+        el('p', {}, 'Leaving now drops this round. What earlier rounds taught is kept.'),
+        el('div', { class: 'row' }, el('button', { class: 'main', click: on.resume }, 'Resume'), el('button', { click: on.quit }, 'Leave practice')),
+      ),
+      true,
+    );
+  }
+
+  /** What a round of practice changed, and how the player shot. */
+  practice(result: RangeResult, settings: FpsSettings, on: { change(next: FpsSettings): void; again(): void; done(): void }): void {
+    const { before, after, hits, targets, pulls, time, rounds, best } = result;
+    const gain = Math.round((1 - after / before) * 100);
+    const better = gain >= 3;
+    const stat = (value: string, label: string): HTMLElement => el('div', {}, el('b', {}, value), label);
+    const out = el('output', {}, settings.eyeSpeed.toFixed(2));
+    const speed = el('input', { type: 'range', id: 'practice-speed', min: '0.25', max: '2', step: '0.05', value: String(settings.eyeSpeed) }) as HTMLInputElement;
+    speed.addEventListener('input', () => {
+      on.change({ ...settings, eyeSpeed: Number(speed.value) });
+      out.textContent = Number(speed.value).toFixed(2);
+    });
+    const plot = el('canvas', { class: 'plot', role: 'img', 'aria-label': `Average miss ${Math.round(before)} pixels before this round and ${Math.round(after)} after` }) as HTMLCanvasElement;
+    this.show(
+      el('div', { class: 'sheet narrow' },
+        el('h2', {}, better ? `Your aim is ${gain}% closer` : 'Your aim is holding steady'),
+        el('p', {}, better ? 'The game reads your eyes better now, and remembers it for next time.' : 'This round found nothing to improve, so your calibration stays as it was.'),
+        el('div', { class: 'proof' },
+          el('figure', {}, plot, el('figcaption', {}, el('span', { class: 'was' }, 'Before'), better && el('span', { class: 'is' }, 'Now'))),
+          el('div', { class: 'stats' },
+            stat(better ? `${Math.round(before)} → ${Math.round(after)} px` : `${Math.round(after)} px`, 'Average miss'),
+            stat(time === null ? 'None hit' : `${(time / 1000).toFixed(2)} s`, 'Time to hit'),
+            stat(`${hits} of ${targets}`, 'Live targets hit'),
+            stat(percent(pulls > 0 ? Math.min(1, hits / pulls) : 0), 'Accuracy'),
+            stat(best === null ? 'None yet' : `${Math.round(best)} px`, `Best so far, ${rounds} ${rounds === 1 ? 'round' : 'rounds'}`),
+          ),
+        ),
+        el('div', { class: 'settings' }, el('label', { for: 'practice-speed' }, 'Eye sensitivity'), speed, out),
+        el('p', { class: 'note' }, 'Too slow, or jumpy? Move the slider and go again.'),
+        el('div', { class: 'row' }, el('button', { class: 'main', click: on.again }, 'Go again'), el('button', { click: on.done }, 'Done')),
+      ),
+      true,
+    );
+    drawMisses(plot, result.beforeGaps, better ? result.afterGaps : []);
   }
 
   cleared(game: Game, best: number | null, on: { again(): void; loadout(): void; title(): void }): void {

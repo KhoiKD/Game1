@@ -6,6 +6,8 @@ export interface DotReadings {
   readings: EyeReading[];
   /** How much this dot counts. The middle of the view is where eyes rest most, so it must be right above all. */
   weight?: number;
+  /** Set on the dots a new fit is to be judged by. Without any, all of them are. */
+  fresh?: boolean;
 }
 
 /**
@@ -66,7 +68,7 @@ function solve(a: number[][], b: number[]): number[] {
 }
 
 /** Least squares with the usual values as a gentle pull, improved step by step (Levenberg and Marquardt's method). */
-function fit(dots: readonly DotReadings[], start: Params, home: Params): Params {
+function fit(dots: readonly DotReadings[], start: Params, home: Params, hold = HOLD): Params {
   const n = home.length;
   const cost = (p: Params): number => {
     let sum = 0;
@@ -76,7 +78,7 @@ function fit(dots: readonly DotReadings[], start: Params, home: Params): Params 
         sum += ((dot.weight ?? 1) * ((s.x - dot.at.x) ** 2 + (s.y - dot.at.y) ** 2)) / (NOISE * NOISE * dot.readings.length);
       }
     }
-    for (let i = 0; i < n; i++) sum += ((p[i]! - home[i]!) / STRAY[i]!) ** 2 * HOLD;
+    for (let i = 0; i < n; i++) sum += ((p[i]! - home[i]!) / STRAY[i]!) ** 2 * hold;
     return sum;
   };
   let p = [...start];
@@ -103,7 +105,7 @@ function fit(dots: readonly DotReadings[], start: Params, home: Params): Params 
       }
     }
     for (let i = 0; i < n; i++) {
-      const pull = HOLD / STRAY[i]! ** 2;
+      const pull = hold / STRAY[i]! ** 2;
       a[i]![i]! += pull;
       b[i]! -= pull * (p[i]! - home[i]!);
       a[i]![i]! *= 1 + damp;
@@ -161,30 +163,128 @@ export function average(readings: readonly EyeReading[]): EyeReading {
   };
 }
 
-/** Knows where on the page a player is looking, from what the camera reads. Lives only as long as the page is open. */
+/**
+ * What the geometry cannot explain, learned as a smooth map over the page: near
+ * a spot where the guess ran long, later guesses are pulled back by about as
+ * much. Every dot adds to it, so it is what practice improves the most.
+ */
+class Leftover {
+  constructor(readonly spots: readonly Point[], readonly pull: readonly Point[], readonly reach: number) {}
+
+  /** @param noise how far off a dot's own average is, in pixels; @param size how large the errors to be explained are */
+  static of(seen: readonly Point[], gaps: readonly Point[], weights: readonly number[], reach: number, noise: number, size: number): Leftover {
+    const n = seen.length;
+    const table = (): number[][] => seen.map((p, i) => seen.map((q, j) => near(p, q, reach) + (i === j ? (noise / size) ** 2 / weights[i]! : 0)));
+    const x = solve(table(), gaps.map((g) => g.x));
+    const y = solve(table(), gaps.map((g) => g.y));
+    return new Leftover(seen, Array.from({ length: n }, (_, i) => ({ x: x[i]!, y: y[i]! })), reach);
+  }
+
+  at(p: Point): Point {
+    let x = 0;
+    let y = 0;
+    this.spots.forEach((spot, i) => {
+      const k = near(p, spot, this.reach);
+      x += k * this.pull[i]!.x;
+      y += k * this.pull[i]!.y;
+    });
+    return { x, y };
+  }
+}
+const near = (p: Point, q: Point, reach: number): number => Math.exp(-((p.x - q.x) ** 2 + (p.y - q.y) ** 2) / (2 * reach * reach));
+
+interface Model {
+  params: Params;
+  leftover: Leftover | null;
+}
+const guess = (model: Model, reading: EyeReading): Point => {
+  const s = sight(model.params, reading);
+  const extra = model.leftover?.at(s);
+  return extra ? { x: s.x + extra.x, y: s.y + extra.y } : s;
+};
+const typical = (model: Model, dot: DotReadings): Point => {
+  const seen = dot.readings.map((r) => guess(model, r));
+  return { x: middle(seen.map((s) => s.x)), y: middle(seen.map((s) => s.y)) };
+};
+const gapOf = (model: Model, dot: DotReadings): Point => {
+  const s = typical(model, dot);
+  return { x: s.x - dot.at.x, y: s.y - dot.at.y };
+};
+const missed = (model: Model, dot: DotReadings): number => {
+  const gap = gapOf(model, dot);
+  return Math.hypot(gap.x, gap.y);
+};
+
+/** Fits everything to some dots. Dots the player plainly was not looking at count for little. */
+function learn(dots: readonly DotReadings[], start: Params, home: Params, hold: number, width: number): Model {
+  let params = fit(dots, start, home, hold);
+  const bare: Model = { params, leftover: null };
+  const misses = dots.map((dot) => missed(bare, dot));
+  const usualMiss = Math.max(25, middle(misses));
+  const trust = misses.map((miss) => (miss > usualMiss * 2.5 ? ((usualMiss * 2.5) / miss) ** 2 : 1));
+  const weighed = dots.map((dot, i) => ({ ...dot, weight: (dot.weight ?? 1) * trust[i]! }));
+  if (trust.some((t) => t < 1)) params = fit(weighed, params, home, hold);
+  const model: Model = { params, leftover: null };
+  if (dots.length < LEARN_FROM) return model;
+  const seen = weighed.map((dot) => typical(model, dot));
+  const gaps = seen.map((s, i) => ({ x: weighed[i]!.at.x - s.x, y: weighed[i]!.at.y - s.y }));
+  model.leftover = Leftover.of(seen, gaps, weighed.map((dot) => dot.weight), width * REACH, 38, 45);
+  return model;
+}
+/** Too few dots say more about chance than about the player. */
+const LEARN_FROM = 12;
+/** How far across the page one dot's lesson carries, as a share of its width. */
+const REACH = 0.4;
+
+export interface PackedCalibration {
+  params: number[];
+  leftover: { spots: Point[]; pull: Point[]; reach: number } | null;
+  bias: Point;
+  error: number;
+}
+
+/** Knows where on the page a player is looking, from what the camera reads. */
 export class Calibration {
   /** Added to every answer. Corrects slow drift as the player settles in their seat. */
   readonly bias: Point = { x: 0, y: 0 };
 
   private constructor(
-    private readonly params: Params,
+    private readonly model: Model,
     /** How far off the answers usually are, in pixels: measured on dots that were kept out of the fit. */
     readonly error: number,
+    /** Where the answers fell from each of those dots. */
+    readonly proof: readonly Point[] = [],
   ) {}
 
-  /** Null when too few dots were read to say anything. */
-  static from(dots: readonly DotReadings[], width: number): Calibration | null {
+  /**
+   * Null when too few dots were read to say anything.
+   * @param before what was known about this player already, to build on
+   */
+  static from(dots: readonly DotReadings[], width: number, before: Calibration | null = null): Calibration | null {
     const good = dots.map((dot) => ({ ...dot, readings: tidy(dot.readings) })).filter((dot) => dot.readings.length > 0);
     if (good.length < 6) return null;
-    const home = usual(width);
-    const params = fit(good, home, home);
-    const misses = good.map((left) => {
-      const without = fit(good.filter((dot) => dot !== left), params, home);
-      const seen = left.readings.map((r) => sight(without, r));
-      return Math.hypot(middle(seen.map((s) => s.x)) - left.at.x, middle(seen.map((s) => s.y)) - left.at.y);
-    });
-    if (!params.every(Number.isFinite)) return null;
-    const calibration = new Calibration(params, misses.reduce((a, b) => a + b, 0) / misses.length);
+    const home = before ? before.model.params : usual(width);
+    const hold = before ? HOLD * 2 : HOLD;
+    const model = learn(good, home, home, hold, width);
+    if (!model.params.every(Number.isFinite)) return null;
+    // Judge it only on dots it has not seen: leave some out, learn from the rest, and see how far off those are.
+    const folds = Math.min(good.length, 10);
+    const judges = good.some((dot) => dot.fresh);
+    const proof: Point[] = [];
+    let sum = 0;
+    let count = 0;
+    for (let k = 0; k < folds; k++) {
+      const asked = good.filter((dot, i) => i % folds === k && (dot.fresh || !judges));
+      if (asked.length === 0) continue;
+      const without = learn(good.filter((_, i) => i % folds !== k), model.params, home, hold, width);
+      for (const dot of asked) {
+        const gap = gapOf(without, dot);
+        proof.push(gap);
+        sum += Math.hypot(gap.x, gap.y) * (dot.weight ?? 1);
+        count += dot.weight ?? 1;
+      }
+    }
+    const calibration = new Calibration(model, sum / count, proof);
     // What is still wrong at the dots that count most is taken out altogether, or the view would creep while the player looks straight ahead.
     const main = good.filter((dot) => (dot.weight ?? 1) > 1);
     for (const [i, dot] of main.entries()) calibration.correct(calibration.where(average(dot.readings)), dot.at, 1 / (i + 1));
@@ -192,7 +292,7 @@ export class Calibration {
   }
 
   where(reading: EyeReading): Point {
-    const s = sight(this.params, reading);
+    const s = guess(this.model, reading);
     return { x: s.x + this.bias.x, y: s.y + this.bias.y };
   }
 
@@ -202,9 +302,36 @@ export class Calibration {
     this.bias.y += (truly.y - seen.y) * share;
   }
 
+  /** Where the answer falls from a dot, looking at all its readings together. Null when it has none worth using. */
+  gap(dot: DotReadings): Point | null {
+    const readings = tidy(dot.readings);
+    if (readings.length === 0) return null;
+    const seen = readings.map((reading) => this.where(reading));
+    return { x: middle(seen.map((s) => s.x)) - dot.at.x, y: middle(seen.map((s) => s.y)) - dot.at.y };
+  }
+
+  /** The numbers behind it, for keeping. They describe how the eyes turn, and hold no picture of anyone. */
+  pack(): PackedCalibration {
+    const { params, leftover } = this.model;
+    return { params: [...params], leftover: leftover && { spots: [...leftover.spots], pull: [...leftover.pull], reach: leftover.reach }, bias: { ...this.bias }, error: this.error };
+  }
+
+  /** Null for anything that `pack` did not write. */
+  static unpack(data: unknown): Calibration | null {
+    const d = data as Partial<PackedCalibration> | null;
+    const number = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+    const points = (v: unknown): v is Point[] => Array.isArray(v) && v.every((p: Partial<Point> | null) => number(p?.x) && number(p?.y));
+    if (!d || !Array.isArray(d.params) || d.params.length !== NAMES.length || !d.params.every(number) || !number(d.error) || d.error <= 0 || !points([d.bias])) return null;
+    const { leftover } = d;
+    if (leftover && !(points(leftover.spots) && points(leftover.pull) && leftover.spots.length === leftover.pull.length && number(leftover.reach) && leftover.reach > 0)) return null;
+    const calibration = new Calibration({ params: d.params, leftover: leftover ? new Leftover(leftover.spots, leftover.pull, leftover.reach) : null }, d.error);
+    Object.assign(calibration.bias, { x: d.bias!.x, y: d.bias!.y });
+    return calibration;
+  }
+
   /** For looking into a poor fit. */
   get report(): Record<string, number> {
-    return Object.fromEntries(NAMES.map((name, i) => [name, this.params[i]!]));
+    return Object.fromEntries(NAMES.map((name, i) => [name, this.model.params[i]!]));
   }
 }
 

@@ -101,3 +101,13 @@ select { font: 500 17px var(--words); color: var(--text); background: #12211f; b
 .verdict { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(600px, 92vw); text-align: center; }
 .verdict h2 { font-size: 40px; }
 .verdict .row { justify-content: center; }
+
+.pair { display: flex; gap: 8px; flex-wrap: wrap; }
+.proof { display: grid; grid-template-columns: 220px 1fr; gap: 26px; align-items: center; margin-bottom: 18px; }
+.proof figure { margin: 0; }
+.proof .plot { position: static; width: 220px; height: 220px; }
+.proof figcaption { display: flex; gap: 18px; justify-content: center; margin-top: 6px; font-size: 16px; }
+.proof figcaption span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; border: 1.5px solid var(--gold); }
+.proof figcaption .is::before { background: var(--sap); border-color: var(--sap); }
+.proof .stats { margin: 0; }
+@media (max-width: 640px) { .proof { grid-template-columns: 1fr; justify-items: center; } }

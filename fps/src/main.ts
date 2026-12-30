@@ -3,8 +3,11 @@ import { loadFonts } from '../../src/ui/fonts';
 import { Sound } from './audio/sound';
 import { Controls } from './controls';
 import { EyeAim } from './eyes/aim';
+import { forgetEyes, recall } from './eyes/memory';
+import type { Point } from './eyes/reading';
 import { EyeSetup, wasAsked } from './eyes/setup';
-import { Game } from './game/game';
+import { Game, noInput } from './game/game';
+import { LIVE_TARGETS, TargetRange, averageMiss, middleOf } from './game/range';
 import { loadSave, newSave, storeSave, type FpsSave } from './game/save';
 import type { Foe } from './game/foe';
 import { ELEMENT_COLOR, STATUS_COLOR } from '../../src/ui/elementColors';
@@ -13,6 +16,8 @@ import { ARMS, prepareArms } from './gfx/arms';
 import { Effects } from './gfx/effects';
 import { Hand } from './gfx/hand';
 import type { RigMaterial } from './gfx/rigs';
+import { Targets } from './gfx/targets';
+import { createRng } from '../../src/util/rng';
 import type { DetailName } from './gfx/quality';
 import { library } from './gfx/library';
 import { View } from './gfx/view';
@@ -46,7 +51,14 @@ class App {
   private readonly eyes = new EyeAim();
   /** Whether the running eye setup was opened from inside a run. */
   private setupInRun = false;
-  private readonly setup = new EyeSetup(document.getElementById('screen')!, this.eyes, () => this.eyesDone());
+  /** Whether setup was opened on the way to target practice. */
+  private setupForPractice = false;
+  /** Target practice in progress, with its last shot as the HUD shows it. */
+  private range: TargetRange | null = null;
+  private rangeMark: { seen: Point; truly: Point; at: number } | null = null;
+  private readonly targets = new Targets();
+  private wasFiring = false;
+  private readonly setup = new EyeSetup(document.getElementById('screen')!, this.eyes, (next) => this.eyesDone(next));
   private readonly view: View;
   private game: Game;
   private effects!: Effects;
@@ -94,6 +106,7 @@ class App {
     // Creatures and weapons that only turn up later are made ready now, so nobody's entrance stutters.
     for (const foe of game.foes) this.dress(foe);
     prepareArms();
+    view.scene.add(this.targets.group);
     this.hand.update(1 / 60, view.camera, view.handCamera, this.effects.muzzle);
     await view.renderer.compileAsync(view.scene, view.camera);
     await view.renderer.compileAsync(view.handScene, view.handCamera);
@@ -118,14 +131,17 @@ class App {
     const { game, view } = this;
     this.effects = new Effects(game, game.events);
     this.hand = new Hand(game, view.handScene, game.events, game.snapshot().classId);
-    this.hud = new Hud(this.hudCanvas, game, game.events);
+    this.hud = new Hud(this.hudCanvas, game, game.events, this.range !== null);
     this.hud.resize();
     view.scene.add(this.effects.group);
     this.stage.push(this.effects.group);
-    game.onSave = (save) => {
-      this.save = save;
-      storeSave(save);
-    };
+    // Practice is played on a game of its own, which must never reach the player's save.
+    if (!this.range) {
+      game.onSave = (save) => {
+        this.save = save;
+        storeSave(save);
+      };
+    }
     const { events } = game;
     const bump = (amount: number): void => {
       this.shake = Math.min(1, this.shake + amount);
@@ -158,6 +174,7 @@ class App {
   }
 
   private startRun(save: FpsSave): void {
+    this.range = null;
     this.save = save;
     storeSave(save);
     this.game = new Game(save, Date.now());
@@ -172,12 +189,15 @@ class App {
     this.hud.clear();
     this.sound.attach(null);
     this.sound.hush(false);
+    this.range = null;
+    this.eyes.marks = null;
     this.eyes.tracker.resting = true;
     this.screens.title(this.save, this.eyes.on, {
       resume: () => this.startRun(this.save!),
       fresh: () => this.screens.classes(this.save !== null, (id) => this.startRun(newSave(id)), () => this.openTitle()),
       settings: () => this.openSettings(false),
       eyes: () => this.toggleEyes(false),
+      practice: () => (this.eyes.on ? this.startPractice() : this.openEyes(false, false, true)),
     });
   }
 
@@ -192,16 +212,121 @@ class App {
   }
 
   /** @param back the page reloaded while the player was allowing the camera */
-  private openEyes(inRun: boolean, back = false): void {
+  private openEyes(inRun: boolean, back = false, practice = false): void {
     this.setupInRun = inRun;
+    this.setupForPractice = practice;
     if (!inRun) this.mode = 'title';
     this.eyes.tracker.resting = false;
     this.setup.open(back);
   }
 
-  private eyesDone(): void {
+  private eyesDone(next: 'play' | 'practice' | null): void {
     if (this.setupInRun) this.openSettings(true);
+    else if (next === 'practice' || (next && this.setupForPractice)) this.startPractice();
     else this.openTitle();
+  }
+
+  // ---- target practice -------------------------------------------------------
+
+  private startPractice(): void {
+    const { eyes } = this;
+    const start = eyes.calibration;
+    if (!start) return;
+    // The player's own class, with fresh starter weapons that reach every target.
+    const game = new Game(newSave(this.save?.classId ?? 'vanguard'), Date.now());
+    game.foes = [];
+    game.pitch = 0.07;
+    this.game = game;
+    this.rangeMark = null;
+    const seenAt = (readings: Parameters<typeof eyes.study>[0][number]['readings']): Point | null => eyes.calibration?.gap({ at: { x: 0, y: 0 }, readings }) ?? null;
+    const { view } = this;
+    const range = new TargetRange(
+      game,
+      {
+        glance: (ms) => eyes.glance(ms),
+        where: (readings) => seenAt([...readings]),
+        get error() {
+          return eyes.calibration?.error ?? 100;
+        },
+        settled: (at) => eyes.settled(at),
+        study: (dots) => eyes.study(dots, start),
+      },
+      {
+        place: (at) => {
+          const p = new THREE.Vector3(at.x, at.y, at.z).project(view.camera);
+          return p.z > 1 ? null : { x: (p.x * 0.5 + 0.5) * window.innerWidth, y: (0.5 - p.y * 0.5) * window.innerHeight };
+        },
+        ray: (at) => {
+          const p = new THREE.Vector3((at.x / window.innerWidth) * 2 - 1, 1 - (at.y / window.innerHeight) * 2, 0.5).unproject(view.camera).sub(view.camera.position).normalize();
+          return { x: p.x, y: p.y, z: p.z };
+        },
+        get width() {
+          return window.innerWidth;
+        },
+        get height() {
+          return window.innerHeight;
+        },
+      },
+      createRng(Date.now()),
+    );
+    range.onEvent = (event) => {
+      const say = (text: string, tone: 'good' | 'warn'): void => game.events.emit('toast', { text, tone });
+      if (event.kind === 'hit') {
+        game.events.emit('target', event.disc);
+        const { last } = range;
+        const spot = last && view.camera ? new THREE.Vector3(event.disc.x, event.disc.y, event.disc.z).project(view.camera) : null;
+        if (last && spot) {
+          const truly = { x: (spot.x * 0.5 + 0.5) * window.innerWidth, y: (0.5 - spot.y * 0.5) * window.innerHeight };
+          this.rangeMark = { truly, seen: { x: truly.x + last.seen.x - last.truly.x, y: truly.y + last.seen.y - last.truly.y }, at: game.now };
+        }
+      } else if (event.kind === 'learned') say('Calibration improved', 'good');
+      else if (event.kind === 'unseen') say('I could not see your eyes. Try again', 'warn');
+      else if (event.kind === 'elsewhere') say('Look right at the target, then fire', 'warn');
+      else if (event.kind === 'phase' && event.phase === 'done') this.endPractice(range, start);
+    };
+    this.range = range;
+    this.stageGame();
+    this.mode = 'menu';
+    this.lock();
+  }
+
+  private endPractice(range: TargetRange, start: NonNullable<EyeAim['calibration']>): void {
+    const { eyes } = this;
+    const beforeGaps = range.dots.map((dot) => start.gap(dot)).filter((gap) => gap !== null);
+    const improved = range.lessons > 0 && eyes.calibration !== null;
+    const afterGaps = improved ? eyes.calibration!.proof : beforeGaps;
+    const before = averageMiss(beforeGaps);
+    const after = Math.min(before, averageMiss(afterGaps));
+    eyes.graduate(range.dots, after);
+    this.halt();
+    this.mode = 'menu';
+    this.hud.clear();
+    this.screens.practice(
+      { before, after, beforeGaps, afterGaps, hits: range.hits, targets: LIVE_TARGETS, pulls: range.pulls, time: middleOf(range.times), ...eyes.record },
+      this.settings,
+      { change: (next) => this.applySettings(next), again: () => this.startPractice(), done: () => this.openTitle() },
+    );
+  }
+
+  /** One step of practice: feet stay planted, and the weapon only fires in the live round, with rounds to spare. */
+  private stepRange(range: TargetRange): void {
+    const { game, controls } = this;
+    const { fire, aim, pressed } = controls.input;
+    if (fire && !this.wasFiring) {
+      const { phase } = range;
+      range.press();
+      // The press that starts the live round is not a shot.
+      if (phase !== range.phase) controls.release();
+    }
+    this.wasFiring = fire;
+    const input = noInput();
+    if (range.live && controls.input.fire) input.fire = true;
+    if (range.live && aim) input.aim = true;
+    pressed.clear();
+    const { weapon, weaponState } = game;
+    if (range.live) game.states[game.slot] = { ...weaponState, ammo: weapon.magazine };
+    game.step(input, STEP);
+    range.step();
   }
 
   // ---- pausing and the pointer ----------------------------------------------
@@ -256,15 +381,21 @@ class App {
   private pause(): void {
     this.mode = 'menu';
     this.halt();
-    this.openSettings(true);
+    if (this.range) this.screens.rest({ resume: () => this.lock(), quit: () => this.openTitle() });
+    else this.openSettings(true);
   }
 
   private openSettings(inRun: boolean): void {
-    this.screens.pause(this.settings, inRun, this.eyes.on, {
+    this.screens.pause(this.settings, inRun, { on: this.eyes.on, kept: recall() !== null }, {
       change: (next) => this.applySettings(next),
       resume: () => (inRun ? this.lock() : this.openTitle()),
       loadout: () => this.openLoadout(() => this.lock()),
       eyes: () => this.toggleEyes(inRun),
+      forget: () => {
+        forgetEyes();
+        this.eyes.off();
+        this.openSettings(inRun);
+      },
       quit: () => {
         // What the last checkpoint banked is already stored.
         this.save = loadSave() ?? this.save;
@@ -307,11 +438,12 @@ class App {
       return true;
     }
     if (this.mode === 'play') {
+      if (this.range && (code === 'Tab' || code === 'KeyI')) return true;
       if (code === 'Tab' || code === 'KeyI') {
         this.openLoadout(() => this.lock());
         return true;
       }
-      if (code === 'KeyH' && this.eyes.on) {
+      if (code === 'KeyH' && this.eyes.on && (!this.range || this.range.live)) {
         const done = this.eyes.recentre();
         this.game.events.emit('toast', done ? { text: 'Eye aim centred', tone: 'good' } : { text: 'Your eyes are out of sight', tone: 'warn' });
         return true;
@@ -348,22 +480,28 @@ class App {
     if (this.mode === 'play') {
       const zoom = 1 + (GUN_FEEL[game.weapon.archetype]!.zoom - 1) * game.aiming;
       const turn = (0.0021 * settings.look) / zoom;
-      if (game.phase !== 'dead') {
+      const held = this.range !== null && !this.range.live;
+      if (game.phase !== 'dead' && !held) {
         game.yaw -= controls.dx * turn;
         game.pitch = Math.max(-1.5, Math.min(1.5, game.pitch - controls.dy * turn * (settings.invert ? -1 : 1)));
       }
       // A knocked desk is not a wish to aim by hand.
       if (Math.abs(controls.dx) + Math.abs(controls.dy) > 2) this.eyes.mouse();
       controls.dx = controls.dy = 0;
-      this.eyes.update(game, settings, this.view.camera.fov, dt);
+      if (this.range) this.eyes.marks = this.range.disc ? [this.range.disc] : [];
+      if (!held) this.eyes.update(game, settings, this.view.camera.fov, dt);
+      else this.eyes.hold(game, this.view.camera.fov);
       this.spare += dt;
       let steps = 0;
       while (this.spare >= STEP && steps < 8) {
-        game.step(controls.input, STEP);
+        if (this.range) this.stepRange(this.range);
+        else game.step(controls.input, STEP);
         this.spare -= STEP;
         steps += 1;
       }
       if (steps === 8) this.spare = 0;
+      // Finishing a round opens its results, which ends play in the middle of this frame.
+      if (this.mode !== 'play') return this.draw(dt);
       if (game.phase === 'cleared' && performance.now() - this.clearedAt > 4200) this.openCleared();
     }
     this.draw(dt);
@@ -376,7 +514,8 @@ class App {
     else this.aimCamera(dt);
     view.camera.updateMatrixWorld();
     this.hand.update(dt, view.camera, view.handCamera, this.effects.muzzle);
-    view.handScene.visible = this.mode !== 'title';
+    view.handScene.visible = this.mode !== 'title' && (!this.range || this.range.live);
+    this.targets.update(this.range?.disc ?? null, game.now, view.camera.position);
     for (const foe of game.foes) this.dress(foe);
     for (const [foe] of this.shown) {
       if (foe.mode !== 'gone' && game.foes.includes(foe)) continue;
@@ -398,6 +537,8 @@ class App {
     u.uFade!.value = playing && game.phase === 'dead' ? Math.min(0.86, (game.now - game.diedAt) / 1400) : 0;
     view.render(dt);
     this.hud.eyes = this.eyes.on ? { lost: this.eyes.lost, locked: this.eyes.steering.locked } : null;
+    const mark = this.rangeMark;
+    this.hud.range = this.range && { phase: this.range.phase, count: this.range.count, total: this.range.total, disc: this.range.disc, last: mark && !this.range.live ? { ...mark, age: (game.now - mark.at) / 1000 } : null };
     if (this.mode === 'play') this.hud.draw(dt, view.camera, this.hand.scoped);
     else if (playing) this.hud.clear();
   }

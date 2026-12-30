@@ -28,7 +28,8 @@ export class Controls {
       if (!this.active) return;
       if (HELD[event.code] || PRESSED[event.code] || event.code === 'Tab') event.preventDefault();
       const held = HELD[event.code];
-      if (held) this.down.add(held);
+      // A key held through a menu carries on, except the trigger, which must be pulled again.
+      if (held && !(event.repeat && held === 'fire')) this.down.add(held);
       const pressed = PRESSED[event.code];
       if (pressed && !event.repeat) this.input.pressed.add(pressed);
       this.sync();

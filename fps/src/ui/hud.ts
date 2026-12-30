@@ -10,6 +10,7 @@ import { progression } from '../../../src/data/progressionData';
 import type { FpsBus } from '../game/events';
 import type { Foe } from '../game/foe';
 import type { Game } from '../game/game';
+import type { Disc, RangePhase } from '../game/range';
 import type { Vec3 } from '../rules/collision';
 import { COMBAT } from '../tuning';
 
@@ -30,6 +31,15 @@ interface Popup {
   age: number;
   drift: number;
   lift: number;
+}
+/** Target practice, as the HUD shows it. */
+export interface RangeView {
+  phase: RangePhase;
+  count: number;
+  total: number;
+  disc: Disc | null;
+  /** The last still shot: where the eyes seemed to be, where the target was, and how long ago in seconds. */
+  last: { seen: { x: number; y: number }; truly: { x: number; y: number }; age: number } | null;
 }
 interface Toast {
   text: string;
@@ -56,6 +66,8 @@ export class Hud {
   private readonly told = new Set<string>();
   /** Aiming by eye: whether the face is out of sight, and which creature the aim is on. Null when the mouse aims. */
   eyes: { lost: boolean; locked: string | null } | null = null;
+  /** Set during target practice, which hides everything a run needs and a range does not. */
+  range: RangeView | null = null;
   private grip = 0;
   private gripped = '';
   private w = 1;
@@ -63,7 +75,7 @@ export class Hud {
   private u = 1;
   private readonly v = new THREE.Vector3();
 
-  constructor(private readonly canvas: HTMLCanvasElement, private readonly game: Game, events: FpsBus) {
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly game: Game, events: FpsBus, practice = false) {
     this.ctx = canvas.getContext('2d')!;
     events.on('hit', (e) => {
       const amount = e.amount >= 10 ? String(Math.round(e.amount)) : String(Number(e.amount.toFixed(1)));
@@ -91,7 +103,7 @@ export class Hud {
     events.on('checkpoint', () => this.tell('loadout', 'Tab opens your loadout. Spirits can be changed beside a checkpoint.', 6));
     events.on('loot', () => this.tell('swap', 'Switch weapons with 1, 2, 3, the mouse wheel, or L.', 6));
     events.on('captured', () => this.tell('spirit', 'E uses your spirit\'s ability. Q uses your class ability.', 7));
-    this.tell('move', 'WASD to move, Shift to sprint, C to slide, Space twice to double jump', 11);
+    if (!practice) this.tell('move', 'WASD to move, Shift to sprint, C to slide, Space twice to double jump', 11);
   }
 
   private tell(id: string, text: string, seconds: number): void {
@@ -162,6 +174,10 @@ export class Hud {
     this.age(dt);
     if (game.phase === 'dead') {
       this.drawDeath();
+      return;
+    }
+    if (this.range) {
+      this.drawRange(this.range, dt, camera, scoped);
       return;
     }
     if (scoped) this.drawScope();
@@ -286,8 +302,10 @@ export class Hud {
       this.gripped = eyes.locked ?? '';
       this.grip = 0;
     }
-    const foe = game.foes.find((f) => f.id === eyes.locked);
-    const p = foe && !foe.weakened && this.place(foe.middle, camera);
+    const disc = this.range?.disc;
+    const held = game.foes.find((f) => f.id === eyes.locked);
+    const foe = disc && disc.id === eyes.locked ? { at: disc, radius: disc.radius } : held && !held.weakened ? { at: held.middle, radius: held.radius } : null;
+    const p = foe && this.place(foe.at, camera);
     if (!foe || !p) return;
     this.grip = Math.min(1, this.grip + dt * 9);
     const focal = h / 2 / Math.tan((camera.fov * Math.PI) / 360);
@@ -304,6 +322,44 @@ export class Hud {
     }
     ctx.stroke();
     ctx.globalAlpha = 1;
+  }
+
+  private drawRange(range: RangeView, dt: number, camera: THREE.PerspectiveCamera, scoped: boolean): void {
+    const { ctx, w, h, u } = this;
+    const live = range.phase === 'live';
+    if (live) {
+      if (scoped) this.drawScope();
+      this.drawVisor();
+      this.drawGrip(dt, camera);
+      this.drawReticle(dt, scoped);
+    } else if (this.eyes?.lost) this.text('Your eyes are out of sight', w / 2, h * 0.6, 20 * u, GOLD, 'center', WORDS);
+    const { last } = range;
+    if (last && last.age < 1.1) {
+      const fade = 1 - Math.max(0, last.age - 0.5) / 0.6;
+      ctx.globalAlpha = fade;
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 2.5 * u;
+      ctx.beginPath();
+      ctx.moveTo(last.truly.x, last.truly.y);
+      ctx.lineTo(last.seen.x, last.seen.y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(last.seen.x, last.seen.y, 9 * u, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    if (range.phase === 'still' || live) {
+      // Kept low and small: anything here that moves would draw the eyes off the target.
+      this.text(`${Math.min(range.count + 1, range.total)} of ${range.total}`, w / 2, h - 34 * u, 20 * u, SOFT, 'center');
+    } else {
+      const still = range.phase === 'ready-still';
+      ctx.fillStyle = 'rgba(4, 10, 12, 0.55)';
+      ctx.fillRect(0, h * 0.5 - 118 * u, w, 236 * u);
+      this.text(still ? 'Look at each target and fire' : 'Now the view follows your eyes', w / 2, h * 0.5 - 60 * u, 42 * u, PALE, 'center');
+      this.text(still ? 'The view holds still. Look at the bright middle of the target, then press J.' : 'Look at each target and shoot it. Some of them move.', w / 2, h * 0.5 - 8 * u, 22 * u, PALE, 'center', WORDS, 500);
+      this.text('Press J to start', w / 2, h * 0.5 + 58 * u, 26 * u, SAP, 'center');
+    }
+    this.drawMessages();
   }
 
   /** The window left to bind a weakened creature, and how far the bind has got. */

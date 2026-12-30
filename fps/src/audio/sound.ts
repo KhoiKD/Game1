@@ -302,6 +302,10 @@ export class Sound {
     events.on('bossWake', () => extra('bossRoar'));
     events.on('bossPhase', () => extra('bossRoar'));
     events.on('cleared', () => named('stageClear'));
+    events.on('target', (e) => {
+      extra('chip', e, 2.4);
+      extra('bolt', undefined, 0.5);
+    });
   }
 
   private play(key: string, recipe: Recipe, where?: Vec3, loud = 1): void {

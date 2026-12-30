@@ -44,6 +44,8 @@ export interface FpsEvents extends Record<string, unknown> {
   bossWake: null;
   bossPhase: { phase: number };
   cleared: null;
+  /** A practice target broke. */
+  target: Vec3 & { radius: number };
   toast: { text: string; tone: 'good' | 'warn' | 'plain'; element?: Element; rarity?: Rarity };
 }
 

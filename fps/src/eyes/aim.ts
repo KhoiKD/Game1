@@ -1,6 +1,7 @@
 import type { Game } from '../game/game';
 import type { FpsSettings } from '../settings';
-import { average, Calibration } from './calibration';
+import { average, Calibration, type DotReadings } from './calibration';
+import { keep, recall } from './memory';
 import type { EyeReading, Point } from './reading';
 import { Fixation, Steering, toHeading, toSpot, type Heading, type Target } from './steering';
 import { EyeTracker } from './tracker';
@@ -12,6 +13,19 @@ const MOUSE_MS = 450;
 /** A glance older than this says nothing about now. */
 const STALE_MS = 260;
 const LOST_MS = 1200;
+
+/** Dots from setup count this much beside a fresh round of practice: the player has settled in their seat since. */
+const OLD_WEIGHT = 0.25;
+const MOST_DOTS = 90;
+
+/** Something besides a creature to aim at, such as a practice target. */
+export interface Mark {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
 
 interface View extends Heading {
   time: number;
@@ -34,6 +48,12 @@ export class EyeAim {
   private lastFace = -Infinity;
   private mouseAt = -Infinity;
   private corner: Point = { x: 0, y: 0 };
+  /** Every dot this calibration was learned from, for as long as the page is open. */
+  private dots: DotReadings[] = [];
+  /** When set, these are aimed at instead of the creatures. */
+  marks: readonly Mark[] | null = null;
+  /** Finished practice rounds and the best average miss, over all visits. */
+  record: { rounds: number; best: number | null } = { rounds: 0, best: null };
 
   constructor() {
     this.tracker.onReading = this.listen;
@@ -48,11 +68,53 @@ export class EyeAim {
     return this.on && performance.now() - this.lastFace > LOST_MS;
   }
 
-  use(calibration: Calibration): void {
+  /** @param dots what it was learned from, so practice can add to it */
+  use(calibration: Calibration, dots: DotReadings[] = [], corner: Point = { x: window.screenX, y: window.screenY }): void {
     this.calibration = calibration;
-    this.corner = { x: window.screenX, y: window.screenY };
+    this.dots = dots;
+    this.corner = corner;
     this.lastFace = performance.now();
+    const before = recall();
+    this.record = { rounds: before?.rounds ?? 0, best: before?.best ?? null };
+    this.store();
     this.forget();
+  }
+  store(): void {
+    if (this.calibration) keep({ calibration: this.calibration, corner: this.corner, ...this.record });
+  }
+
+  /** What the eyes read over the last moments, blinks left out. */
+  glance(ms: number): EyeReading[] {
+    const since = performance.now() - ms;
+    return this.recent.filter((r) => r.time > since && r.reading.blink < 0.45).map((r) => r.reading);
+  }
+  /** A spot on the page as it is now, in the page's place when the dots were shown. */
+  settled(at: Point): Point {
+    return { x: at.x + this.moved.x, y: at.y + this.moved.y };
+  }
+
+  /**
+   * Learns from targets the player looked at and shot. The new calibration is
+   * taken only if it does better than `start` on those very targets, judged as
+   * if it had not seen them.
+   * @param start the calibration the round began with, which has not
+   */
+  study(fresh: readonly DotReadings[], start: Calibration): boolean {
+    const old = this.dots.map((dot) => ({ ...dot, weight: (dot.weight ?? 1) * OLD_WEIGHT, fresh: false }));
+    const all = [...old, ...fresh.map((dot) => ({ ...dot, weight: 1, fresh: true }))].slice(-MOST_DOTS);
+    const next = Calibration.from(all, window.innerWidth, start);
+    const gaps = fresh.map((dot) => start.gap(dot)).filter((gap) => gap !== null);
+    const before = gaps.reduce((sum, gap) => sum + Math.hypot(gap.x, gap.y), 0) / Math.max(1, gaps.length);
+    if (!next || next.error >= before) return false;
+    this.calibration = next;
+    this.gaze.clear();
+    return true;
+  }
+  /** Ends a round: its targets join what is known, and the result is kept for next time. */
+  graduate(fresh: readonly DotReadings[], miss: number): void {
+    this.dots = [...this.dots.map((dot) => ({ ...dot, weight: Math.max(0.1, (dot.weight ?? 1) * 0.5) })), ...fresh].slice(-MOST_DOTS);
+    this.record = { rounds: this.record.rounds + 1, best: Math.min(miss, this.record.best ?? Infinity) };
+    this.store();
   }
   off(): void {
     this.tracker.stop();
@@ -110,6 +172,17 @@ export class EyeAim {
     this.mouseAt = performance.now();
   }
 
+  /** Keeps track of the view without turning it, for target practice with the view held still. */
+  hold(game: Game, fovDegrees: number): void {
+    this.steering.reset();
+    this.remember(game, window.innerHeight / 2 / Math.tan((fovDegrees * Math.PI) / 360));
+  }
+
+  private remember(game: Game, focal: number): void {
+    this.views.push({ time: performance.now(), yaw: game.yaw + game.kickYaw, pitch: game.pitch + game.kickPitch, focal });
+    while (this.views.length > 90) this.views.shift();
+  }
+
   /** Turns the game's view. Call once a frame while playing. */
   update(game: Game, settings: FpsSettings, fovDegrees: number, dt: number): void {
     if (!this.calibration || game.phase === 'dead') return;
@@ -122,12 +195,12 @@ export class EyeAim {
     if (gaze && this.reading(gaze, targets, error)) gaze = null;
     if (now - this.mouseAt <= MOUSE_MS) this.steering.reset();
     else {
-      const turn = this.steering.step({ yaw: game.yaw, pitch: game.pitch }, gaze, targets, { speed: settings.eyeSpeed, help: settings.eyeHelp, error, aside: gaze && this.spot ? -Math.atan(this.spot.at.x / this.spot.view.focal) : 0 }, now, dt);
+      // Steer by where the weapon really points, recoil and all. A hand on a mouse pulls recoil back down; here nobody else would.
+      const turn = this.steering.step({ yaw: game.yaw + game.kickYaw, pitch: game.pitch + game.kickPitch }, gaze, targets, { speed: settings.eyeSpeed, help: settings.eyeHelp, error, aside: gaze && this.spot ? -Math.atan(this.spot.at.x / this.spot.view.focal) : 0 }, now, dt);
       game.yaw += turn.yaw;
       game.pitch = Math.max(-1.5, Math.min(1.5, game.pitch + turn.pitch));
     }
-    this.views.push({ time: now, yaw: game.yaw + game.kickYaw, pitch: game.pitch + game.kickPitch, focal });
-    while (this.views.length > 90) this.views.shift();
+    this.remember(game, focal);
   }
 
   /** A shot at the creature the aim has rested on: the player is surely looking at it, so any gap is the camera's mistake. Correct a little of it. */
@@ -155,6 +228,12 @@ export class EyeAim {
 
   private targets(game: Game): Target[] {
     const from = game.eye;
+    if (this.marks) {
+      return this.marks.map((mark) => {
+        const flat = Math.hypot(mark.x - from.x, mark.z - from.z);
+        return { id: mark.id, yaw: Math.atan2(-(mark.x - from.x), -(mark.z - from.z)), pitch: Math.atan2(mark.y - from.y, flat), size: Math.atan(mark.radius / flat), pull: 1 };
+      });
+    }
     const out: Target[] = [];
     // Looking down the sights or firing shows the player means it.
     const keen = game.aiming > 0.3 || game.bloom > 0.05;
