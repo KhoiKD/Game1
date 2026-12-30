@@ -7,6 +7,8 @@ The repo's `../CLAUDE.md` still applies: IP rules, working agreement, convention
 ## Status
 All of Thornway is playable from the Overlook to Komodrake at the Kiln, with scanned surfaces, sculpted and jointed creatures, and all seven weapon types sculpted. It needs playtesting on a real graphics card: speed and feel have only been checked in software rendering.
 
+The game can be aimed by eye through a webcam, with no mouse. It has been tested with a simulated face, not yet with real people.
+
 Not built: Brinemere, Duskhollow, the hub, higher tiers, gamepad, touch.
 
 ## IP
@@ -23,7 +25,14 @@ fps/src/
   main.ts       # App: clock, camera, pausing, automatic detail
   tuning.ts     # how shared numbers become metres; player movement, shield, recoil
   settings.ts   # volume, sensitivity, field of view, detail
-  controls.ts   # keyboard and mouse to Input
+  controls.ts   # keyboard and mouse to Input; J fires, K aims, L switches weapon
+  eyes/         # aiming by eye
+    tracker, worker  # webcam pictures to a face finder in a worker, and numbers back
+    reading       #   pure: face points to head position and eye angles
+    calibration   #   pure: learns from the dots where on the page this player looks
+    steering      #   pure: steadies the gaze and turns the view to it
+    aim           #   joins those to the game: which creatures can be picked, H to recentre, slow self-correction
+    setup         #   the screens: camera, dots, check
   rules/        # pure: valley (terrain and layout), collision, movement, vitals, noise
   game/         # game (one run), foe, brains (creature behavior), events, save
   gfx/          # what is drawn
@@ -59,6 +68,11 @@ fps/src/
 - Never hide a light or add one during play: a change in the number of lights rebuilds every shader. Set its intensity to zero instead.
 - The water is only drawn. It mirrors whatever is on the `MIRRORED` layer.
 - The bare ground is lowered behind the scanned cliffs only as drawn; the height the player walks on comes from `rules/valley.ts` alone.
+- **Webcam pictures never leave the page.** They go to the worker, become about twenty numbers, and are closed. Nothing about the face or the calibration is stored. The face finder (MediaPipe) reports usage to Google by default, so `eyes/worker.ts` cuts the worker off from the network; keep that when updating the package, and check in the browser that no outside request is made.
+- The package version is pinned. Its engine comes from `node_modules` at build time; its model is `fps/public/eyes/face_landmarker.task`. Both load only when the player turns eye aiming on.
+- A gaze reading is about a tenth of a second old and a few degrees off, and eyes trail behind a moving view. `EyeAim` therefore judges each reading against the view as it was when the picture was taken, and `Steering` damps by how fast the view turns. `tests/fps-eyes.test.ts` plays this against a simulated player with late, noisy eyes: run it after any change to those numbers.
+- Everything the mouse does except looking must also have a key, and menus must work from the keyboard.
+- On a page inside a frame the camera needs the host's permission (on claude.ai, the artifact's `camera` capability). Allowing it reloads the page there; `wasAsked` picks setup up again.
 - Shaders: anything raised to a power must not go below zero (it shows as black specks).
 
 ## How it differs from the side-scroller
@@ -68,3 +82,4 @@ fps/src/
 - A second wave bursts from the ground in each fight, and brambles block the way until the fight is won.
 - Q is the class ability, E the spirit ability, right click aims.
 - The save key is `tamerunner-fps-save`.
+- Looking at a creature flicks the aim onto it; looking elsewhere turns the view that way; looking at the edge keeps turning. H recentres.

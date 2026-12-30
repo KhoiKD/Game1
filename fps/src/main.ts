@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { loadFonts } from '../../src/ui/fonts';
 import { Sound } from './audio/sound';
 import { Controls } from './controls';
+import { EyeAim } from './eyes/aim';
+import { EyeSetup, wasAsked } from './eyes/setup';
 import { Game } from './game/game';
 import { loadSave, newSave, storeSave, type FpsSave } from './game/save';
 import type { Foe } from './game/foe';
@@ -41,6 +43,10 @@ class App {
     this.sound.click();
   });
   private readonly controls = new Controls(document.body);
+  private readonly eyes = new EyeAim();
+  /** Whether the running eye setup was opened from inside a run. */
+  private setupInRun = false;
+  private readonly setup = new EyeSetup(document.getElementById('screen')!, this.eyes, () => this.eyesDone());
   private readonly view: View;
   private game: Game;
   private effects!: Effects;
@@ -96,7 +102,8 @@ class App {
     for (const texture of library.pictures(Object.values(ARMS).map((a) => a.sculpt).filter((name) => !carried.has(name)))) view.renderer.initTexture(texture);
     this.drift();
     view.render(1 / 60);
-    this.openTitle();
+    if (wasAsked()) this.openEyes(false, true);
+    else this.openTitle();
     this.last = performance.now();
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -131,6 +138,7 @@ class App {
     events.on('explosion', (e) => bump(0.7 * Math.max(0, 1 - this.away(e) / (e.radius * 4))));
     events.on('shock', (e) => bump(0.9 * Math.max(0, 1 - this.away(e) / 34)));
     events.on('shot', (e) => {
+      this.eyes.learn(game);
       bump((GUN_FEEL[e.archetype]?.kickPitch ?? 0) * 0.075);
       this.punch = Math.min(1, this.punch + 0.28);
     });
@@ -164,11 +172,36 @@ class App {
     this.hud.clear();
     this.sound.attach(null);
     this.sound.hush(false);
-    this.screens.title(this.save, {
+    this.eyes.tracker.resting = true;
+    this.screens.title(this.save, this.eyes.on, {
       resume: () => this.startRun(this.save!),
       fresh: () => this.screens.classes(this.save !== null, (id) => this.startRun(newSave(id)), () => this.openTitle()),
       settings: () => this.openSettings(false),
+      eyes: () => this.toggleEyes(false),
     });
+  }
+
+  // ---- aiming by eye ---------------------------------------------------------
+
+  private toggleEyes(inRun: boolean): void {
+    if (this.eyes.on) {
+      this.eyes.off();
+      if (inRun) this.openSettings(true);
+      else this.openTitle();
+    } else this.openEyes(inRun);
+  }
+
+  /** @param back the page reloaded while the player was allowing the camera */
+  private openEyes(inRun: boolean, back = false): void {
+    this.setupInRun = inRun;
+    if (!inRun) this.mode = 'title';
+    this.eyes.tracker.resting = false;
+    this.setup.open(back);
+  }
+
+  private eyesDone(): void {
+    if (this.setupInRun) this.openSettings(true);
+    else this.openTitle();
   }
 
   // ---- pausing and the pointer ----------------------------------------------
@@ -203,6 +236,8 @@ class App {
     this.screens.close();
     this.controls.release();
     this.controls.active = true;
+    this.eyes.forget();
+    this.eyes.tracker.resting = false;
     this.mode = 'play';
     this.sound.attach(this.game);
     this.sound.hush(false);
@@ -213,6 +248,7 @@ class App {
     this.wantLock = false;
     this.controls.active = false;
     this.controls.release();
+    this.eyes.tracker.resting = true;
     this.sound.hush(true);
     if (document.pointerLockElement) document.exitPointerLock();
   }
@@ -224,10 +260,11 @@ class App {
   }
 
   private openSettings(inRun: boolean): void {
-    this.screens.pause(this.settings, inRun, {
+    this.screens.pause(this.settings, inRun, this.eyes.on, {
       change: (next) => this.applySettings(next),
       resume: () => (inRun ? this.lock() : this.openTitle()),
       loadout: () => this.openLoadout(() => this.lock()),
+      eyes: () => this.toggleEyes(inRun),
       quit: () => {
         // What the last checkpoint banked is already stored.
         this.save = loadSave() ?? this.save;
@@ -274,6 +311,11 @@ class App {
         this.openLoadout(() => this.lock());
         return true;
       }
+      if (code === 'KeyH' && this.eyes.on) {
+        const done = this.eyes.recentre();
+        this.game.events.emit('toast', done ? { text: 'Eye aim centred', tone: 'good' } : { text: 'Your eyes are out of sight', tone: 'warn' });
+        return true;
+      }
       if (code === 'Escape' || code === 'KeyP') {
         this.pause();
         return true;
@@ -310,7 +352,10 @@ class App {
         game.yaw -= controls.dx * turn;
         game.pitch = Math.max(-1.5, Math.min(1.5, game.pitch - controls.dy * turn * (settings.invert ? -1 : 1)));
       }
+      // A knocked desk is not a wish to aim by hand.
+      if (Math.abs(controls.dx) + Math.abs(controls.dy) > 2) this.eyes.mouse();
       controls.dx = controls.dy = 0;
+      this.eyes.update(game, settings, this.view.camera.fov, dt);
       this.spare += dt;
       let steps = 0;
       while (this.spare >= STEP && steps < 8) {
@@ -352,6 +397,7 @@ class App {
     u.uSpeed!.value = playing && (game.body.dashLeft > 0 || game.body.slideLeft > 0) ? 1 : 0;
     u.uFade!.value = playing && game.phase === 'dead' ? Math.min(0.86, (game.now - game.diedAt) / 1400) : 0;
     view.render(dt);
+    this.hud.eyes = this.eyes.on ? { lost: this.eyes.lost, locked: this.eyes.steering.locked } : null;
     if (this.mode === 'play') this.hud.draw(dt, view.camera, this.hand.scoped);
     else if (playing) this.hud.clear();
   }

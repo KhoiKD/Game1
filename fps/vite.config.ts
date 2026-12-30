@@ -4,5 +4,6 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   base: './',
   server: { fs: { allow: ['..'] } },
+  worker: { format: 'es' },
   build: { outDir: '../dist-fps', emptyOutDir: true, chunkSizeWarningLimit: 1600, assetsInlineLimit: 200000 },
 });

@@ -30,6 +30,8 @@ Every asset used in the game is recorded here with its source and license.
 | Chakra Petch, weights 600 and 700 (`src/assets/fonts/`) | Cadson Demak, via the `@fontsource/chakra-petch` package | SIL Open Font License 1.1, text in `src/assets/fonts/OFL-ChakraPetch.txt` |
 | Barlow Semi Condensed, weights 500 and 600 (`src/assets/fonts/`) | Jeremy Tribby, via the `@fontsource/barlow-semi-condensed` package | SIL Open Font License 1.1, text in `src/assets/fonts/OFL-BarlowSemiCondensed.txt` |
 | Three.js, bundled into the first-person version | The `three` npm package | MIT, text in `node_modules/three/LICENSE` |
+| MediaPipe Tasks Vision 1.5.0, the face finder behind eye aiming | Google, the `@mediapipe/tasks-vision` npm package | Apache 2.0, text in `fps/public/eyes/LICENSE.txt`, notices in `fps/public/eyes/NOTICE.txt` |
+| Face Landmarker model (`fps/public/eyes/face_landmarker.task`) | Google, [MediaPipe models](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task) | Apache 2.0, same text |
 
 ### Scans in the first-person version
 

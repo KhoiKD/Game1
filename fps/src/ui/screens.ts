@@ -10,30 +10,15 @@ import type { Game } from '../game/game';
 import type { FpsSave } from '../game/save';
 import { ARMOUR } from '../gfx/arms';
 import type { FpsSettings } from '../settings';
-
-type Child = Node | string | null | false;
-type Props = Record<string, string | boolean | ((event: Event) => void)>;
-
-/** Builds an element. Text always goes in as text, never as markup. */
-function el(tag: string, props: Props = {}, ...children: Child[]): HTMLElement {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (typeof value === 'function') node.addEventListener(key, value);
-    else if (typeof value === 'boolean') node.toggleAttribute(key, value);
-    else if (key === 'tone') node.style.setProperty('--tone', value);
-    else node.setAttribute(key, value);
-  }
-  for (const child of children) if (child !== null && child !== false) node.append(child);
-  return node;
-}
+import { el, type Child } from './dom';
 
 const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
 const KEYS: [string, string][] = [
-  ['W A S D', 'Move'], ['Mouse', 'Look and aim'], ['Left click', 'Fire'], ['Right click', 'Aim down sights'], ['Space', 'Jump, twice in the air'], ['Shift', 'Sprint'],
-  ['C', 'Crouch, or slide from a sprint'], ['R', 'Reload'], ['1 2 3 / wheel', 'Switch weapon'], ['Q', 'Class ability'], ['E', 'Spirit ability'], ['Hold F', 'Bind a weakened creature'],
-  ['Tab', 'Loadout'], ['Esc', 'Pause'], ['M', 'Mute'],
+  ['W A S D', 'Move'], ['Mouse or eyes', 'Look and aim'], ['Left click or J', 'Fire'], ['Right click or K', 'Aim down sights'], ['Space', 'Jump, twice in the air'], ['Shift', 'Sprint'],
+  ['C', 'Crouch, or slide from a sprint'], ['R', 'Reload'], ['1 2 3, wheel, or L', 'Switch weapon'], ['Q', 'Class ability'], ['E', 'Spirit ability'], ['Hold F', 'Bind a weakened creature'],
+  ['H', 'Recentre eye aiming'], ['Tab', 'Loadout'], ['Esc or P', 'Pause'], ['M', 'Mute'],
 ];
 
 /** Full-screen menus. Each call replaces whatever was open. */
@@ -84,7 +69,7 @@ export class Screens {
   }
   private bar: HTMLElement | null = null;
 
-  title(save: FpsSave | null, on: { resume(): void; fresh(): void; settings(): void }): void {
+  title(save: FpsSave | null, eyes: boolean, on: { resume(): void; fresh(): void; settings(): void; eyes(): void }): void {
     const best = save?.bestSeconds ? ` Best time ${clock(save.bestSeconds)}.` : '';
     this.show(
       el('div', { class: 'title' },
@@ -93,6 +78,7 @@ export class Screens {
         el('div', { class: 'stack' },
           save && el('button', { class: 'main', click: on.resume }, save.run ? 'Continue' : 'Enter the valley'),
           el('button', { class: save ? '' : 'main', click: on.fresh }, save ? 'Start over' : 'Begin'),
+          el('button', { click: on.eyes }, eyes ? 'Turn off eye aiming' : 'Aim with your eyes'),
           el('button', { click: on.settings }, 'Settings and controls'),
         ),
         save && el('p', { class: 'note' }, `${classDefs[save.classId]!.name}, ${save.spirits.spirits.length} spirits, ${save.clears} ${save.clears === 1 ? 'clear' : 'clears'}.${best}`),
@@ -121,10 +107,10 @@ export class Screens {
     );
   }
 
-  pause(settings: FpsSettings, inRun: boolean, on: { change(next: FpsSettings): void; resume(): void; loadout(): void; quit(): void }): void {
+  pause(settings: FpsSettings, inRun: boolean, eyes: boolean, on: { change(next: FpsSettings): void; resume(): void; loadout(): void; quit(): void; eyes(): void }): void {
     let current = settings;
     const change = (patch: Partial<FpsSettings>): void => on.change((current = { ...current, ...patch }));
-    const slider = (label: string, key: 'look' | 'fov' | 'music' | 'sfx', min: number, max: number, step: number, format: (v: number) => string): Child[] => {
+    const slider = (label: string, key: 'look' | 'fov' | 'music' | 'sfx' | 'eyeSpeed' | 'eyeHelp', min: number, max: number, step: number, format: (v: number) => string): Child[] => {
       const out = el('output', {}, format(current[key]));
       const input = el('input', { type: 'range', id: key, min: String(min), max: String(max), step: String(step), value: String(current[key]) }) as HTMLInputElement;
       input.addEventListener('input', () => {
@@ -146,6 +132,11 @@ export class Screens {
         el('p', {}, inRun ? 'Leaving returns you to the last checkpoint next time.' : 'Changes apply at once.'),
         el('div', { class: 'settings' },
           ...slider('Mouse sensitivity', 'look', 0.2, 3, 0.05, (v) => v.toFixed(2)),
+          el('span', {}, 'Eye aiming'), el('span', {}, el('button', { class: 'small', id: 'eyes', click: on.eyes }, eyes ? 'Turn off' : 'Set up')), el('output', {}, eyes ? 'On' : 'Off'),
+          ...(eyes ? [
+            ...slider('Eye sensitivity', 'eyeSpeed', 0.25, 2, 0.05, (v) => v.toFixed(2)),
+            ...slider('Eye pull toward creatures', 'eyeHelp', 0, 1, 0.05, percent),
+          ] : []),
           ...slider('Field of view', 'fov', 70, 115, 1, (v) => `${v}°`),
           ...slider('Music', 'music', 0, 1, 0.05, percent),
           ...slider('Sound effects', 'sfx', 0, 1, 0.05, percent),

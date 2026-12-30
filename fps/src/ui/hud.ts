@@ -54,6 +54,10 @@ export class Hud {
   private spread = 0;
   private hint: { text: string; left: number } | null = null;
   private readonly told = new Set<string>();
+  /** Aiming by eye: whether the face is out of sight, and which creature the aim is on. Null when the mouse aims. */
+  eyes: { lost: boolean; locked: string | null } | null = null;
+  private grip = 0;
+  private gripped = '';
   private w = 1;
   private h = 1;
   private u = 1;
@@ -85,7 +89,7 @@ export class Hud {
     events.on('bossWake', () => this.show('KOMODRAKE', 'Weak to Tide. Aim for the furnace in its chest', '#ff9a5c', 3.4));
     events.on('bossPhase', () => this.show('IT RISES', 'Jump the shockwave when it lands', '#ff9a5c', 2.4));
     events.on('checkpoint', () => this.tell('loadout', 'Tab opens your loadout. Spirits can be changed beside a checkpoint.', 6));
-    events.on('loot', () => this.tell('swap', 'Switch weapons with the mouse wheel or 1, 2, 3.', 6));
+    events.on('loot', () => this.tell('swap', 'Switch weapons with 1, 2, 3, the mouse wheel, or L.', 6));
     events.on('captured', () => this.tell('spirit', 'E uses your spirit\'s ability. Q uses your class ability.', 7));
     this.tell('move', 'WASD to move, Shift to sprint, C to slide, Space twice to double jump', 11);
   }
@@ -163,6 +167,7 @@ export class Hud {
     if (scoped) this.drawScope();
     this.drawVisor();
     this.drawFoes(camera);
+    this.drawGrip(dt, camera);
     this.drawPopups(camera);
     this.drawHurts();
     this.drawReticle(dt, scoped);
@@ -270,6 +275,35 @@ export class Hud {
       });
       if (p.d < 26) this.text(foe.name, p.x, y - 13 * u, 14 * u, SOFT, 'center', WORDS, 500);
     }
+  }
+
+  /** Four corners that close on the creature the eyes have picked, so the player knows it was understood. */
+  private drawGrip(dt: number, camera: THREE.PerspectiveCamera): void {
+    const { ctx, game, u, eyes, w, h } = this;
+    if (!eyes) return;
+    if (eyes.lost) this.text('Your eyes are out of sight', w / 2, h * 0.6, 20 * u, GOLD, 'center', WORDS);
+    if ((eyes.locked ?? '') !== this.gripped) {
+      this.gripped = eyes.locked ?? '';
+      this.grip = 0;
+    }
+    const foe = game.foes.find((f) => f.id === eyes.locked);
+    const p = foe && !foe.weakened && this.place(foe.middle, camera);
+    if (!foe || !p) return;
+    this.grip = Math.min(1, this.grip + dt * 9);
+    const focal = h / 2 / Math.tan((camera.fov * Math.PI) / 360);
+    const r = Math.max(16 * u, Math.min(h * 0.3, (foe.radius * focal * 1.25) / p.d)) * (1.7 - 0.7 * this.grip);
+    const arm = Math.max(6 * u, r * 0.3);
+    ctx.globalAlpha = 0.75 * this.grip;
+    ctx.strokeStyle = SAP;
+    ctx.lineWidth = 2 * u;
+    ctx.beginPath();
+    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+      ctx.moveTo(p.x + sx * r, p.y + sy * (r - arm));
+      ctx.lineTo(p.x + sx * r, p.y + sy * r);
+      ctx.lineTo(p.x + sx * (r - arm), p.y + sy * r);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   /** The window left to bind a weakened creature, and how far the bind has got. */

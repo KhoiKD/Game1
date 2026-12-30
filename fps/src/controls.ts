@@ -1,14 +1,14 @@
 import { noInput, type Input } from './game/game';
 
-const HELD: Record<string, 'up' | 'down' | 'left' | 'right' | 'jump' | 'sprint' | 'crouch' | 'bind'> = {
+const HELD: Record<string, 'up' | 'down' | 'left' | 'right' | 'jump' | 'sprint' | 'crouch' | 'bind' | 'fire' | 'aim'> = {
   KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
-  Space: 'jump', ShiftLeft: 'sprint', ShiftRight: 'sprint', KeyC: 'crouch', KeyF: 'bind',
+  Space: 'jump', ShiftLeft: 'sprint', ShiftRight: 'sprint', KeyC: 'crouch', KeyF: 'bind', KeyJ: 'fire', KeyK: 'aim',
 };
 const PRESSED: Record<string, Input['pressed'] extends Set<infer P> ? P : never> = {
-  Space: 'jump', KeyC: 'crouch', KeyR: 'reload', KeyE: 'spirit', KeyQ: 'class', Digit1: 'slot0', Digit2: 'slot1', Digit3: 'slot2',
+  Space: 'jump', KeyC: 'crouch', KeyR: 'reload', KeyE: 'spirit', KeyQ: 'class', Digit1: 'slot0', Digit2: 'slot1', Digit3: 'slot2', KeyL: 'next',
 };
 
-/** Keyboard and mouse while the pointer is held by the game. */
+/** Keyboard and mouse while the pointer is held by the game. Everything the mouse does but look also has a key, for playing by eye. */
 export class Controls {
   readonly input: Input = noInput();
   /** Mouse travel since it was last read. */
@@ -49,12 +49,14 @@ export class Controls {
     target.addEventListener('mousedown', (event) => {
       if (!this.active) return;
       event.preventDefault();
-      if (event.button === 0) this.input.fire = true;
-      if (event.button === 2) this.input.aim = true;
+      if (event.button === 0) this.down.add('mouse-fire');
+      if (event.button === 2) this.down.add('mouse-aim');
+      this.sync();
     });
     window.addEventListener('mouseup', (event) => {
-      if (event.button === 0) this.input.fire = false;
-      if (event.button === 2) this.input.aim = false;
+      if (event.button === 0) this.down.delete('mouse-fire');
+      if (event.button === 2) this.down.delete('mouse-aim');
+      this.sync();
     });
     window.addEventListener('contextmenu', (event) => event.preventDefault());
     window.addEventListener('wheel', (event) => {
@@ -72,13 +74,14 @@ export class Controls {
     this.input.sprint = this.down.has('sprint');
     this.input.crouch = this.down.has('crouch');
     this.input.bind = this.down.has('bind');
+    this.input.fire = this.down.has('fire') || this.down.has('mouse-fire');
+    this.input.aim = this.down.has('aim') || this.down.has('mouse-aim');
   }
 
   /** Lets go of everything, so nothing stays stuck after a menu or a lost window. */
   release(): void {
     this.down.clear();
     this.input.pressed.clear();
-    this.input.fire = this.input.aim = false;
     this.dx = this.dy = 0;
     this.sync();
   }
