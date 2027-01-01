@@ -103,11 +103,16 @@ select { font: 500 17px var(--words); color: var(--text); background: #12211f; b
 .verdict .row { justify-content: center; }
 
 .pair { display: flex; gap: 8px; flex-wrap: wrap; }
-.proof { display: grid; grid-template-columns: 220px 1fr; gap: 26px; align-items: center; margin-bottom: 18px; }
+.proof { display: grid; grid-template-columns: 180px 1fr; gap: 26px; align-items: center; margin-bottom: 10px; }
 .proof figure { margin: 0; }
-.proof .plot { position: static; width: 220px; height: 220px; }
+.proof .plot { position: static; width: 180px; height: 180px; }
 .proof figcaption { display: flex; gap: 18px; justify-content: center; margin-top: 6px; font-size: 16px; }
 .proof figcaption span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; border: 1.5px solid var(--gold); }
 .proof figcaption .is::before { background: var(--sap); border-color: var(--sap); }
 .proof .stats { margin: 0; }
 @media (max-width: 640px) { .proof { grid-template-columns: 1fr; justify-items: center; } }
+
+#screen .sheet h3 { margin: 4px 0 6px; font: 600 20px var(--numbers); }
+.pair .note { margin: 0; }
+.pair [hidden] { display: none; }
+#screen .sheet .tip { border-left: 2px solid var(--gold); padding-left: 12px; margin: 14px 0 18px; }

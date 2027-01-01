@@ -7,7 +7,8 @@ import { forgetEyes, recall } from './eyes/memory';
 import type { Point } from './eyes/reading';
 import { EyeSetup, wasAsked } from './eyes/setup';
 import { Game, noInput } from './game/game';
-import { LIVE_TARGETS, TargetRange, averageMiss, middleOf } from './game/range';
+import { LIVE_TARGETS, TargetRange, averageMiss, middleOf, type Tuning } from './game/range';
+import { USUAL_TRAIL, advice, bestSpeed, tremble } from './eyes/tuning';
 import { loadSave, newSave, storeSave, type FpsSave } from './game/save';
 import type { Foe } from './game/foe';
 import { ELEMENT_COLOR, STATUS_COLOR } from '../../src/ui/elementColors';
@@ -282,6 +283,7 @@ class App {
       } else if (event.kind === 'learned') say('Calibration improved', 'good');
       else if (event.kind === 'unseen') say('I could not see your eyes. Try again', 'warn');
       else if (event.kind === 'elsewhere') say('Look right at the target, then fire', 'warn');
+      else if (event.kind === 'phase' && event.phase === 'live') eyes.watch();
       else if (event.kind === 'phase' && event.phase === 'done') this.endPractice(range, start);
     };
     this.range = range;
@@ -297,15 +299,51 @@ class App {
     const afterGaps = improved ? eyes.calibration!.proof : beforeGaps;
     const before = averageMiss(beforeGaps);
     const after = Math.min(before, averageMiss(afterGaps));
+    const measured = eyes.time();
     eyes.graduate(range.dots, after);
+    const time = middleOf(range.times);
+    const tuning = this.tune(range, measured, { before, after, time });
     this.halt();
     this.mode = 'menu';
     this.hud.clear();
     this.screens.practice(
-      { before, after, beforeGaps, afterGaps, hits: range.hits, targets: LIVE_TARGETS, pulls: range.pulls, time: middleOf(range.times), ...eyes.record },
+      { before, after, beforeGaps, afterGaps, hits: range.hits, targets: LIVE_TARGETS, pulls: range.pulls, time, ...eyes.record, tuning },
       this.settings,
       { change: (next) => this.applySettings(next), again: () => this.startPractice(), done: () => this.openTitle() },
     );
+  }
+
+  /** Sets the aim to suit what practice measured. The sensitivity is left alone once the player has chosen their own. */
+  private tune(range: TargetRange, measured: boolean, o: { before: number; after: number; time: number | null }): Tuning {
+    const { eyes, settings } = this;
+    const { tracker } = eyes;
+    const calibration = eyes.calibration!;
+    const { spread, error } = calibration;
+    const trail = eyes.trail ?? USUAL_TRAIL;
+    const focal = window.innerHeight / 2 / Math.tan((this.view.camera.fov * Math.PI) / 360);
+    const speedBest = bestSpeed(trail, tracker.delay / 1000, { x: Math.atan(spread.x / focal), y: Math.atan(spread.y / focal) });
+    const speedBefore = settings.eyeSpeed;
+    if (settings.eyeAuto) this.applySettings({ ...settings, eyeSpeed: speedBest });
+    const shake = tremble(range.dots, calibration);
+    const ratio = Math.max(spread.x, spread.y) / Math.min(spread.x, spread.y);
+    const px = (value: number): string => String(Math.round(value));
+    return {
+      speedBefore,
+      speedBest,
+      trail,
+      measured,
+      lopsided: ratio > 1.3 ? { ratio, worse: spread.y > spread.x ? 'up and down' : 'sideways' } : null,
+      tip: advice({ rate: tracker.rate, spread, error, height: window.innerHeight, tremble: shake }),
+      numbers: [
+        `Eye practice: miss ${px(o.before)} to ${px(o.after)} px (sideways ${px(spread.x)}, up and down ${px(spread.y)})`,
+        `trail ${trail.toFixed(3)} s${measured ? '' : ' (not measured)'}`,
+        `tremble ${px(shake)} px`,
+        `camera ${px(tracker.rate)} a second, ${px(tracker.delay)} ms`,
+        `hit ${range.hits} of ${LIVE_TARGETS} in ${o.time === null ? 'no time' : `${(o.time / 1000).toFixed(2)} s`}, ${range.pulls} pulls`,
+        `sensitivity ${speedBefore.toFixed(2)} to ${this.settings.eyeSpeed.toFixed(2)}${this.settings.eyeAuto ? '' : ' (own)'}, pull ${settings.eyeHelp.toFixed(2)}`,
+        `page ${window.innerWidth}x${window.innerHeight}, round ${eyes.record.rounds}`,
+      ].join('; '),
+    };
   }
 
   /** One step of practice: feet stay planted, and the weapon only fires in the live round, with rounds to spare. */

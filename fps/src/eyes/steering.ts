@@ -103,31 +103,39 @@ export interface SteerOptions {
   speed: number;
   /** How strongly the aim is drawn to creatures near where the player looks, 0 to 1. */
   help: number;
-  /** How far off the gaze usually is, as an angle in the view. */
-  error: number;
+  /** How far off the gaze usually is, as angles in the view: sideways, and up and down. Most cameras read one better than the other. */
+  error: { x: number; y: number };
   /** How far left of the middle of the page the last reading fell, as an angle. Right is negative. */
   aside: number;
+  /** How far this player's eyes trail behind a moving picture, in seconds. */
+  trail: number;
+  /** How long a camera picture takes to become a reading, in seconds. */
+  delay: number;
+  /** The player is pulling the trigger, so they believe they are looking at something worth shooting. */
+  firing: boolean;
 }
 
 /** Fastest turn, in radians a second. */
 const FASTEST = 1100 * DEG;
-/** After a flick the eyes need a moment to catch up with the view. Until then they say nothing about where the player wants to go next. */
-const CATCH_UP_MS = 170;
+/** After a flick the eyes need their usual trail and this much more, in milliseconds, to catch up with the view. Until then they say nothing about where the player wants to go next. */
+const CATCH_UP_MS = 30;
 const LET_GO_MS = 110;
-/** How far the eyes trail behind a moving picture, in seconds. */
-const TRAIL = 0.14;
-/** Looking this far out, and staying there, means "keep turning" and not "that thing over there". */
+/** The trail is never known exactly. Easing off by how fast the view turns, times this many seconds, covers the rest. */
+const SLACK = 0.03;
+/** Looking this far out, and staying there, means "keep turning" and not "that thing over there". Staying means for longer than the eyes need to follow such a thing in. */
 const EDGE = 33 * DEG;
-const EDGE_SECONDS = 0.32;
+const EDGE_SECONDS = 0.13;
 
 /**
  * Turns the view to where the player looks.
  *
  * Looking at a creature flicks the aim onto it and then keeps up with it.
  * Looking anywhere else turns the view that way, faster the further it is from
- * the middle, and stops once the spot is near enough. The view must not chase
- * the eyes too eagerly: they trail behind a moving picture by about a tenth of a
- * second, so what they say is corrected by how fast the view is turning.
+ * the middle, and stops once the spot is near enough.
+ *
+ * Eyes trail behind a moving picture, so a glance says where something was in
+ * the picture a moment ago. Whoever calls this must work out `gaze` from the view
+ * of that moment. Otherwise the view chases the eyes, and swings past.
  */
 export class Steering {
   locked: string | null = null;
@@ -170,12 +178,15 @@ export class Steering {
       this.locked = this.last = null;
       return null;
     }
-    const reach = options.help * clamp(options.error * 1.25, 3.5 * DEG, 11 * DEG);
-    const gap = (t: Target): number => (gaze ? Math.max(0, apart(gaze, t) - t.size) : Infinity);
+    const { error } = options;
+    const usual = (error.x + error.y) / 2;
+    const reach = options.help * clamp(usual * 1.25, 3.5 * DEG, 11 * DEG) * (options.firing ? 1.5 : 1);
+    // A miss of a given size says less in the direction this player's eyes are read worse.
+    const gap = (t: Target): number => (gaze ? Math.max(0, Math.hypot((wrap(gaze.yaw - t.yaw) * Math.cos((gaze.pitch + t.pitch) / 2) * usual) / error.x, ((gaze.pitch - t.pitch) * usual) / error.y) - t.size) : Infinity);
     const held = this.locked ? targets.find((t) => t.id === this.locked) ?? null : null;
     if (held) {
       // Shut eyes, a flick under way, and the moment after it all leave the aim where it is.
-      const busy = this.arrivedAt === 0 ? apart(view, held) > held.size * 0.6 + 1.5 * DEG : now - this.arrivedAt < CATCH_UP_MS;
+      const busy = this.arrivedAt === 0 ? apart(view, held) > held.size * 0.6 + 1.5 * DEG : now - this.arrivedAt < options.trail * 1000 + CATCH_UP_MS;
       if (!gaze || busy) return held;
       const mine = gap(held);
       const other = targets.reduce<Target | null>((best, t) => (t !== held && gap(t) < mine - reach * 0.3 && gap(t) < reach * t.pull && (!best || gap(t) < gap(best)) ? t : best), null);
@@ -201,11 +212,11 @@ export class Steering {
     // Move along with the creature first, then close what is left of the gap.
     const along = this.last ? { yaw: wrap(target.yaw - this.last.yaw), pitch: target.pitch - this.last.pitch } : { yaw: 0, pitch: 0 };
     this.last = target;
-    if (this.arrivedAt > 0 && gaze && now - this.arrivedAt > CATCH_UP_MS) {
+    if (this.arrivedAt > 0 && gaze && now - this.arrivedAt > options.trail * 1000 + CATCH_UP_MS) {
       // Once there, the part of a big creature the player looks at matters: its head, or the furnace in its chest.
       const want = { yaw: wrap(gaze.yaw - target.yaw), pitch: gaze.pitch - target.pitch };
       const out = Math.hypot(want.yaw, want.pitch);
-      const room = Math.max(0, target.size * 0.6 - options.error * 0.35);
+      const room = Math.max(0, target.size * 0.6 - (options.error.x + options.error.y) * 0.175);
       const cut = out > room ? room / out : 1;
       const k = Math.min(1, dt * 5);
       this.hold.yaw += (want.yaw * cut - this.hold.yaw) * k;
@@ -221,11 +232,11 @@ export class Steering {
     if (!gaze) return { yaw: 0, pitch: 0 };
     const { aside } = options;
     this.atEdge = Math.abs(aside) > EDGE ? this.atEdge + dt : 0;
-    const sweep = this.atEdge > EDGE_SECONDS ? Math.sign(aside) * clamp((Math.abs(aside) - EDGE) / (8 * DEG), 0, 1) * 190 * DEG * options.speed * dt : 0;
-    const off = { yaw: wrap(gaze.yaw - view.yaw) - this.spin.yaw * TRAIL, pitch: gaze.pitch - view.pitch - this.spin.pitch * TRAIL };
-    // Near the middle nothing moves, so the view rests while the player reads the way ahead. Up and down is read less surely, so it rests a little sooner.
-    const rest = clamp(options.error * 0.75, 1.4 * DEG, 6 * DEG);
-    const size = Math.hypot(off.yaw, off.pitch / 1.3);
+    const sweep = this.atEdge > options.trail + options.delay + EDGE_SECONDS ? Math.sign(aside) * clamp((Math.abs(aside) - EDGE) / (8 * DEG), 0, 1) * 190 * DEG * options.speed * dt : 0;
+    const off = { yaw: wrap(gaze.yaw - view.yaw) - this.spin.yaw * SLACK, pitch: gaze.pitch - view.pitch - this.spin.pitch * SLACK };
+    // Near the middle nothing moves, so the view rests while the player reads the way ahead. The still patch is as wide and as tall as this player's usual misses.
+    const rest = clamp(options.error.x * 0.8, 1.4 * DEG, 6 * DEG);
+    const size = Math.hypot(off.yaw, (off.pitch * rest) / clamp(options.error.y * 0.9, 1.6 * DEG, 7.5 * DEG));
     if (size <= rest) return { yaw: sweep, pitch: 0 };
     const pull = (1 - rest / size) * (1 - Math.exp(-dt * (2.5 + 6.5 * options.speed)));
     return { yaw: off.yaw * pull + sweep, pitch: off.pitch * pull };

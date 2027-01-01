@@ -12,6 +12,8 @@ export interface EyeMemory {
   /** Practice rounds finished, and the smallest average miss so far in pixels. */
   rounds: number;
   best: number | null;
+  /** How far the eyes trail behind a moving view, in seconds, once practice has measured it. */
+  trail: number | null;
 }
 
 export const EYE_MEMORY_KEY = 'tamerunner-fps-eyes';
@@ -23,7 +25,7 @@ export const screenName = (): string => `${Math.round(window.screen.width * wind
 export function parseMemory(raw: string | null, screen: string): EyeMemory | null {
   if (!raw) return null;
   try {
-    const d = JSON.parse(raw) as { version?: unknown; screen?: unknown; calibration?: unknown; corner?: Partial<Point>; rounds?: unknown; best?: unknown } | null;
+    const d = JSON.parse(raw) as { version?: unknown; screen?: unknown; calibration?: unknown; corner?: Partial<Point>; rounds?: unknown; best?: unknown; trail?: unknown } | null;
     if (d?.version !== VERSION || d.screen !== screen) return null;
     const calibration = Calibration.unpack(d.calibration);
     const { corner } = d;
@@ -33,13 +35,14 @@ export function parseMemory(raw: string | null, screen: string): EyeMemory | nul
       corner: { x: corner!.x!, y: corner!.y! },
       rounds: typeof d.rounds === 'number' && d.rounds > 0 ? Math.floor(d.rounds) : 0,
       best: typeof d.best === 'number' && d.best > 0 ? d.best : null,
+      trail: typeof d.trail === 'number' && d.trail > 0 && d.trail < 0.5 ? d.trail : null,
     };
   } catch {
     return null; // Unreadable: the player sets up again.
   }
 }
 export const packMemory = (memory: EyeMemory, screen: string): string =>
-  JSON.stringify({ version: VERSION, screen, calibration: memory.calibration.pack(), corner: memory.corner, rounds: memory.rounds, best: memory.best });
+  JSON.stringify({ version: VERSION, screen, calibration: memory.calibration.pack(), corner: memory.corner, rounds: memory.rounds, best: memory.best, trail: memory.trail });
 
 export function recall(): EyeMemory | null {
   try {

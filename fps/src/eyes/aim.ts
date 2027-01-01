@@ -5,6 +5,7 @@ import { keep, recall } from './memory';
 import type { EyeReading, Point } from './reading';
 import { Fixation, Steering, toHeading, toSpot, type Heading, type Target } from './steering';
 import { EyeTracker } from './tracker';
+import { blendTrail, trailOf, USUAL_TRAIL, type Trace } from './tuning';
 
 /** Creatures further than this are not drawn toward the aim. Metres. */
 const SIGHT = 75;
@@ -54,6 +55,11 @@ export class EyeAim {
   marks: readonly Mark[] | null = null;
   /** Finished practice rounds and the best average miss, over all visits. */
   record: { rounds: number; best: number | null } = { rounds: 0, best: null };
+  /** Measured in practice: how far this player's eyes trail behind a moving view, in seconds. Null until then. */
+  trail: number | null = null;
+  /** The eyes and the target over the live round of practice, for measuring that. */
+  private eyeTraces: Trace[] = [];
+  private markTraces: Trace[] = [];
 
   constructor() {
     this.tracker.onReading = this.listen;
@@ -76,11 +82,26 @@ export class EyeAim {
     this.lastFace = performance.now();
     const before = recall();
     this.record = { rounds: before?.rounds ?? 0, best: before?.best ?? null };
+    this.trail = before?.trail ?? null;
     this.store();
     this.forget();
   }
   store(): void {
-    if (this.calibration) keep({ calibration: this.calibration, corner: this.corner, ...this.record });
+    if (this.calibration) keep({ calibration: this.calibration, corner: this.corner, ...this.record, trail: this.trail });
+  }
+
+  /** Starts a fresh recording of how the eyes follow targets. */
+  watch(): void {
+    this.eyeTraces = [];
+    this.markTraces = [];
+  }
+  /** Learns from that recording how far the eyes trail. False when it held too little to tell. */
+  time(): boolean {
+    const trail = trailOf(this.eyeTraces, this.markTraces);
+    this.watch();
+    if (trail === null) return false;
+    this.trail = blendTrail(this.trail, trail);
+    return true;
   }
 
   /** What the eyes read over the last moments, blinks left out. */
@@ -152,7 +173,8 @@ export class EyeAim {
     if (reading.blink > 0.5) return;
     this.recent.push({ reading, time });
     if (this.recent.length > 40) this.recent.shift();
-    const view = this.viewAt(time);
+    // The eyes trail behind the picture, so they are looking at the view of a moment before the camera saw them.
+    const view = this.viewAt(time - (this.trail ?? USUAL_TRAIL) * 1000);
     if (!view) return;
     const seen = this.calibration.where(reading);
     const at = { x: seen.x - this.moved.x - window.innerWidth / 2, y: seen.y - this.moved.y - window.innerHeight / 2 };
@@ -160,6 +182,8 @@ export class EyeAim {
     at.x = Math.min(0.5, Math.max(-0.5, at.x / window.innerWidth)) * window.innerWidth;
     at.y = Math.min(0.5, Math.max(-0.5, at.y / window.innerHeight)) * window.innerHeight;
     this.spot = { at, view };
+    const mark = this.marks?.[0];
+    if (mark) this.eyeTraces.push({ time, at: { ...at }, id: mark.id });
     this.gaze.push(toHeading(at, view, view.focal), time);
   };
 
@@ -181,6 +205,9 @@ export class EyeAim {
   private remember(game: Game, focal: number): void {
     this.views.push({ time: performance.now(), yaw: game.yaw + game.kickYaw, pitch: game.pitch + game.kickPitch, focal });
     while (this.views.length > 90) this.views.shift();
+    const [target] = this.marks ? this.targets(game) : [];
+    const at = target && toSpot(target, this.views.at(-1)!, focal);
+    if (at) this.markTraces.push({ time: performance.now(), at, id: target.id });
   }
 
   /** Turns the game's view. Call once a frame while playing. */
@@ -190,13 +217,14 @@ export class EyeAim {
     const focal = window.innerHeight / 2 / Math.tan((fovDegrees * Math.PI) / 360);
     const fresh = now - this.gaze.seen < STALE_MS + this.tracker.delay && now - this.mouseAt > MOUSE_MS;
     const targets = this.targets(game);
-    const error = Math.atan(this.calibration.error / focal);
+    const { spread } = this.calibration;
+    const error = { x: Math.atan(spread.x / focal), y: Math.atan(spread.y / focal) };
     let gaze = fresh ? this.gaze.at : null;
-    if (gaze && this.reading(gaze, targets, error)) gaze = null;
+    if (gaze && this.reading(gaze, targets, Math.max(error.x, error.y))) gaze = null;
     if (now - this.mouseAt <= MOUSE_MS) this.steering.reset();
     else {
       // Steer by where the weapon really points, recoil and all. A hand on a mouse pulls recoil back down; here nobody else would.
-      const turn = this.steering.step({ yaw: game.yaw + game.kickYaw, pitch: game.pitch + game.kickPitch }, gaze, targets, { speed: settings.eyeSpeed, help: settings.eyeHelp, error, aside: gaze && this.spot ? -Math.atan(this.spot.at.x / this.spot.view.focal) : 0 }, now, dt);
+      const turn = this.steering.step({ yaw: game.yaw + game.kickYaw, pitch: game.pitch + game.kickPitch }, gaze, targets, { speed: settings.eyeSpeed, help: settings.eyeHelp, error, aside: gaze && this.spot ? -Math.atan(this.spot.at.x / this.spot.view.focal) : 0, trail: this.trail ?? USUAL_TRAIL, delay: this.tracker.delay / 1000, firing: game.bloom > 0.05 }, now, dt);
       game.yaw += turn.yaw;
       game.pitch = Math.max(-1.5, Math.min(1.5, game.pitch + turn.pitch));
     }

@@ -161,6 +161,11 @@ export class Game {
   bossAwake = false;
   readonly classDef: ClassDef;
   readonly stats = { seconds: 0, captures: 0, defeats: 0, precision: 0, shots: 0, hits: 0, deaths: 0 };
+  /**
+   * Something besides creatures that stops the player's shots, such as a practice target. It is asked about every
+   * stretch a shot flies, up to `end`, the share of it before a wall, and says whether it took the shot.
+   */
+  catchShot: ((from: Vec3, to: Vec3, radius: number, end: number) => boolean) | null = null;
   onSave: (save: FpsSave) => void = () => {};
   private readonly rng: Rng;
   private nextId = 1;
@@ -535,6 +540,7 @@ export class Game {
       const wall = this.valley.world.cast(from, to);
       const end = wall?.t ?? 1;
       let done = false;
+      if (s.mine && this.catchShot?.(from, to, s.radius, end)) continue;
       if (s.mine) {
         for (const found of this.foesAlong(from, to, s.radius)) {
           if (found.t > end || s.struck.has(found.foe.id)) continue;

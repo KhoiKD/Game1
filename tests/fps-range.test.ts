@@ -179,6 +179,28 @@ describe('the live round', () => {
     expect(t.game.stats.shots).toBeGreaterThan(0);
   });
 
+  it('counts a hit on a target with rock close behind it, from any distance', () => {
+    for (const gap of [0.3, 0.8, 1.5, 2.3]) {
+      const t = started();
+      while (!t.range.disc) t.run(1 / 60);
+      const disc = t.range.disc!;
+      const from = t.game.eye;
+      // A wall just behind, which a fast shot reaches in the same step it passes the target.
+      const d = Math.hypot(disc.x - from.x, disc.y - from.y, disc.z - from.z);
+      const far = (d + gap) / d;
+      const wall = { x: from.x + (disc.x - from.x) * far, y: from.y + (disc.y - from.y) * far, z: from.z + (disc.z - from.z) * far };
+      t.game.valley.world.cast = (a, b) => {
+        const len = (p: Vec3): number => Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z);
+        const [near, out] = [len(a), len(b)];
+        return out > d + gap && near <= d + gap ? { ...wall, t: (d + gap - near) / (out - near), nx: 0, ny: 1, nz: 0 } as ReturnType<typeof t.game.valley.world.cast> : null;
+      };
+      aim(t.game, disc);
+      t.game.step({ ...noInput(), fire: true }, 1 / 60);
+      for (let i = 0; i < 30 && t.range.hits === 0; i++) t.game.step(noInput(), 1 / 60);
+      expect(t.range.hits).toBe(1);
+    }
+  });
+
   it('counts trigger pulls only while a target is up', () => {
     const t = started();
     t.range.press();
@@ -207,19 +229,26 @@ describe('what is remembered', () => {
   it('gives the same answers after being stored', () => {
     const calibration = Calibration.from(dots, W)!;
     calibration.correct({ x: 0, y: 0 }, { x: 12, y: -7 }, 1);
-    const back = parseMemory(packMemory({ calibration, corner: { x: 5, y: 6 }, rounds: 3, best: 41 }, 'desk'), 'desk')!;
-    expect(back).toMatchObject({ corner: { x: 5, y: 6 }, rounds: 3, best: 41 });
+    const back = parseMemory(packMemory({ calibration, corner: { x: 5, y: 6 }, rounds: 3, best: 41, trail: 0.17 }, 'desk'), 'desk')!;
+    expect(back).toMatchObject({ corner: { x: 5, y: 6 }, rounds: 3, best: 41, trail: 0.17 });
     for (const dot of dots) expect(back.calibration.gap(dot)!.x).toBeCloseTo(calibration.gap(dot)!.x, 6);
   });
 
   it('holds only numbers about aim', () => {
-    const text = packMemory({ calibration: Calibration.from(dots, W)!, corner: { x: 0, y: 0 }, rounds: 0, best: null }, 'desk');
-    expect(Object.keys(JSON.parse(text) as object).sort()).toEqual(['best', 'calibration', 'corner', 'rounds', 'screen', 'version']);
+    const text = packMemory({ calibration: Calibration.from(dots, W)!, corner: { x: 0, y: 0 }, rounds: 0, best: null, trail: null }, 'desk');
+    expect(Object.keys(JSON.parse(text) as object).sort()).toEqual(['best', 'calibration', 'corner', 'rounds', 'screen', 'trail', 'version']);
     expect(text).not.toMatch(/eyeX|headX|data:|blob:/);
   });
 
+  it('still opens what the first version of practice kept', () => {
+    const now = JSON.parse(packMemory({ calibration: Calibration.from(dots, W)!, corner: { x: 0, y: 0 }, rounds: 2, best: 70, trail: 0.2 }, 'desk')) as { trail?: number; calibration: { spread?: object } };
+    delete now.trail;
+    delete now.calibration.spread;
+    expect(parseMemory(JSON.stringify(now), 'desk')).toMatchObject({ rounds: 2, best: 70, trail: null });
+  });
+
   it('starts over on another screen or with a damaged record', () => {
-    const text = packMemory({ calibration: Calibration.from(dots, W)!, corner: { x: 0, y: 0 }, rounds: 0, best: null }, 'desk');
+    const text = packMemory({ calibration: Calibration.from(dots, W)!, corner: { x: 0, y: 0 }, rounds: 0, best: null, trail: null }, 'desk');
     expect(parseMemory(text, 'laptop')).toBeNull();
     for (const bad of [null, '', '{', '{}', text.replace('"params":[', '"params":[null,'), text.replace(/"error":[\d.]+/, '"error":0')]) expect(parseMemory(bad, 'desk')).toBeNull();
   });

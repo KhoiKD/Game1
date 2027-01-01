@@ -96,6 +96,7 @@ export class TargetRange {
     private readonly clock: () => number = () => performance.now(),
   ) {
     this.heading = game.yaw;
+    game.catchShot = (from, to, radius, end) => this.caught(from, to, radius, end);
   }
 
   get total(): number {
@@ -179,19 +180,11 @@ export class TargetRange {
   // ---- the live round ----------------------------------------------------------
 
   private stepLive(now: number): void {
-    const { game, disc } = this;
+    const { disc } = this;
     if (disc) {
       disc.x = disc.home.x + Math.cos(this.heading) * Math.sin(((now - disc.upAt) / 1000) * disc.rate) * disc.swing;
       disc.z = disc.home.z - Math.sin(this.heading) * Math.sin(((now - disc.upAt) / 1000) * disc.rate) * disc.swing;
-      for (const shot of game.flying) {
-        if (!shot.mine || castSphere({ x: shot.px, y: shot.py, z: shot.pz }, shot, disc, disc.radius + shot.radius) === null) continue;
-        shot.diesAt = now;
-        this.times.push(now - disc.upAt);
-        this.fell(disc);
-        this.waitUntil = now + 260 + this.rng() * 340;
-        break;
-      }
-      if (this.disc && now - disc.upAt > LIVE_MS) {
+      if (now - disc.upAt > LIVE_MS) {
         this.disc = null;
         this.count += 1;
         this.waitUntil = now + 300;
@@ -199,6 +192,19 @@ export class TargetRange {
       }
     } else if (this.count >= LIVE_TARGETS) this.enter('done');
     else if (now >= this.waitUntil) this.raiseLive();
+  }
+
+  /** A shot flies from one point to another. The game asks as it moves it, since a fast one can pass a target and be stopped by the rock behind it in a single step. */
+  private caught(from: Vec3, to: Vec3, radius: number, end: number): boolean {
+    const { disc } = this;
+    if (this.phase !== 'live' || !disc) return false;
+    const t = castSphere(from, to, disc, disc.radius + radius);
+    if (t === null || t > end) return false;
+    const { now } = this.game;
+    this.times.push(now - disc.upAt);
+    this.fell(disc);
+    this.waitUntil = now + 260 + this.rng() * 340;
+    return true;
   }
 
   private raiseLive(): void {
@@ -251,6 +257,23 @@ export interface RangeResult {
   time: number | null;
   rounds: number;
   best: number | null;
+  tuning: Tuning;
+}
+
+/** How the aim was set to suit the player, for the results screen. */
+export interface Tuning {
+  /** The sensitivity before this round, and the fastest that stays steady for this player. */
+  speedBefore: number;
+  speedBest: number;
+  /** How far the eyes trail behind the view in seconds, and whether this round measured it. */
+  trail: number;
+  measured: boolean;
+  /** How many times better the eyes are read one way than the other, or null when it makes little difference. */
+  lopsided: { ratio: number; worse: 'up and down' | 'sideways' } | null;
+  /** The one thing about the room or the camera that would help most. */
+  tip: string | null;
+  /** Everything measured, in a line the player can copy. */
+  numbers: string;
 }
 
 export const averageMiss = (gaps: readonly Point[]): number => gaps.reduce((sum, gap) => sum + Math.hypot(gap.x, gap.y), 0) / Math.max(1, gaps.length);

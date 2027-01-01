@@ -147,7 +147,8 @@ export class Screens {
       const out = el('output', {}, format(current[key]));
       const input = el('input', { type: 'range', id: key, min: String(min), max: String(max), step: String(step), value: String(current[key]) }) as HTMLInputElement;
       input.addEventListener('input', () => {
-        change({ [key]: Number(input.value) });
+        // A hand on the sensitivity slider outranks what practice worked out.
+        change(key === 'eyeSpeed' ? { eyeSpeed: Number(input.value), eyeAuto: false } : { [key]: Number(input.value) });
         out.textContent = format(Number(input.value));
       });
       return [el('label', { for: key }, label), input, out];
@@ -285,16 +286,39 @@ export class Screens {
 
   /** What a round of practice changed, and how the player shot. */
   practice(result: RangeResult, settings: FpsSettings, on: { change(next: FpsSettings): void; again(): void; done(): void }): void {
-    const { before, after, hits, targets, pulls, time, rounds, best } = result;
+    const { before, after, hits, targets, pulls, time, rounds, best, tuning } = result;
     const gain = Math.round((1 - after / before) * 100);
     const better = gain >= 3;
     const stat = (value: string, label: string): HTMLElement => el('div', {}, el('b', {}, value), label);
     const out = el('output', {}, settings.eyeSpeed.toFixed(2));
     const speed = el('input', { type: 'range', id: 'practice-speed', min: '0.25', max: '2', step: '0.05', value: String(settings.eyeSpeed) }) as HTMLInputElement;
-    speed.addEventListener('input', () => {
-      on.change({ ...settings, eyeSpeed: Number(speed.value) });
-      out.textContent = Number(speed.value).toFixed(2);
-    });
+    const why = el('p', { class: 'note' });
+    const auto = el('button', { class: 'small', click: () => set(tuning.speedBest, true) }, 'Tune it for me');
+    const set = (value: number, tuned: boolean): void => {
+      on.change({ ...settings, eyeSpeed: value, eyeAuto: tuned });
+      speed.value = String(value);
+      out.textContent = value.toFixed(2);
+      why.textContent = tuned ? 'The fastest that stays steady for you. Move it if you like it calmer.' : 'Set by you. Practice will leave it alone.';
+      auto.hidden = tuned;
+    };
+    speed.addEventListener('input', () => set(Number(speed.value), false));
+    const copied = el('span', { role: 'status' });
+    const copy = async (): Promise<void> => {
+      try {
+        await navigator.clipboard.writeText(tuning.numbers);
+        copied.textContent = 'Copied';
+      } catch {
+        // Some frames refuse. Then the player can copy it by hand.
+        copied.textContent = tuning.numbers;
+      }
+    };
+    const { lopsided } = tuning;
+    const allows = [tuning.measured && `your eyes trailing the view by ${tuning.trail.toFixed(2)} s`, lopsided && `being read ${lopsided.ratio.toFixed(1)} times less surely ${lopsided.worse}`].filter(Boolean).join(', and for ');
+    const suited = [
+      settings.eyeAuto && Math.abs(tuning.speedBest - tuning.speedBefore) >= 0.05 ? `Sensitivity went from ${tuning.speedBefore.toFixed(2)} to ${tuning.speedBest.toFixed(2)}.` : '',
+      allows ? `The aim now allows for ${allows}.` : '',
+      tuning.measured ? '' : 'The timing of your eyes could not be measured this round.',
+    ].filter(Boolean).join(' ');
     const plot = el('canvas', { class: 'plot', role: 'img', 'aria-label': `Average miss ${Math.round(before)} pixels before this round and ${Math.round(after)} after` }) as HTMLCanvasElement;
     this.show(
       el('div', { class: 'sheet narrow' },
@@ -310,12 +334,16 @@ export class Screens {
             stat(best === null ? 'None yet' : `${Math.round(best)} px`, `Best so far, ${rounds} ${rounds === 1 ? 'round' : 'rounds'}`),
           ),
         ),
+        el('h3', {}, 'Tuned to your eyes'),
+        el('p', {}, suited),
         el('div', { class: 'settings' }, el('label', { for: 'practice-speed' }, 'Eye sensitivity'), speed, out),
-        el('p', { class: 'note' }, 'Too slow, or jumpy? Move the slider and go again.'),
-        el('div', { class: 'row' }, el('button', { class: 'main', click: on.again }, 'Go again'), el('button', { click: on.done }, 'Done')),
+        el('div', { class: 'pair' }, why, auto),
+        tuning.tip && el('p', { class: 'tip' }, tuning.tip),
+        el('div', { class: 'row' }, el('button', { class: 'main', click: on.again }, 'Go again'), el('button', { click: on.done }, 'Done'), el('button', { click: () => void copy() }, 'Copy my numbers'), copied),
       ),
       true,
     );
+    set(settings.eyeSpeed, settings.eyeAuto);
     drawMisses(plot, result.beforeGaps, better ? result.afterGaps : []);
   }
 

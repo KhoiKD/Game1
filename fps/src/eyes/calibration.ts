@@ -236,11 +236,24 @@ const LEARN_FROM = 12;
 /** How far across the page one dot's lesson carries, as a share of its width. */
 const REACH = 0.4;
 
+/** Single wild shots are cut short, and neither direction may claim to be far better than the whole. */
+function spreadOf(gaps: readonly Point[], error: number): Point {
+  if (gaps.length < 8) return { x: error, y: error };
+  const side = (pick: (gap: Point) => number): number => gaps.reduce((sum, gap) => sum + Math.min(Math.abs(pick(gap)), error * 3), 0) / gaps.length;
+  const x = side((gap) => gap.x) || 1;
+  const y = side((gap) => gap.y) || 1;
+  const size = Math.hypot(x, y) / Math.SQRT2;
+  const limit = (share: number): number => error * Math.min(1.5, Math.max(0.5, share));
+  return { x: limit(x / size), y: limit(y / size) };
+}
+
 export interface PackedCalibration {
   params: number[];
   leftover: { spots: Point[]; pull: Point[]; reach: number } | null;
   bias: Point;
   error: number;
+  /** Missing from what earlier versions kept. */
+  spread?: Point;
 }
 
 /** Knows where on the page a player is looking, from what the camera reads. */
@@ -254,6 +267,8 @@ export class Calibration {
     readonly error: number,
     /** Where the answers fell from each of those dots. */
     readonly proof: readonly Point[] = [],
+    /** The same as `error`, but sideways and up and down apart. Equal to it when both are read equally well. */
+    readonly spread: Point = spreadOf(proof, error),
   ) {}
 
   /**
@@ -313,7 +328,7 @@ export class Calibration {
   /** The numbers behind it, for keeping. They describe how the eyes turn, and hold no picture of anyone. */
   pack(): PackedCalibration {
     const { params, leftover } = this.model;
-    return { params: [...params], leftover: leftover && { spots: [...leftover.spots], pull: [...leftover.pull], reach: leftover.reach }, bias: { ...this.bias }, error: this.error };
+    return { params: [...params], leftover: leftover && { spots: [...leftover.spots], pull: [...leftover.pull], reach: leftover.reach }, bias: { ...this.bias }, error: this.error, spread: { ...this.spread } };
   }
 
   /** Null for anything that `pack` did not write. */
@@ -324,7 +339,7 @@ export class Calibration {
     if (!d || !Array.isArray(d.params) || d.params.length !== NAMES.length || !d.params.every(number) || !number(d.error) || d.error <= 0 || !points([d.bias])) return null;
     const { leftover } = d;
     if (leftover && !(points(leftover.spots) && points(leftover.pull) && leftover.spots.length === leftover.pull.length && number(leftover.reach) && leftover.reach > 0)) return null;
-    const calibration = new Calibration({ params: d.params, leftover: leftover ? new Leftover(leftover.spots, leftover.pull, leftover.reach) : null }, d.error);
+    const calibration = new Calibration({ params: d.params, leftover: leftover ? new Leftover(leftover.spots, leftover.pull, leftover.reach) : null }, d.error, [], points([d.spread]) && d.spread!.x > 0 && d.spread!.y > 0 ? d.spread : undefined);
     Object.assign(calibration.bias, { x: d.bias!.x, y: d.bias!.y });
     return calibration;
   }

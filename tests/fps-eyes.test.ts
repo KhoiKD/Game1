@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Calibration, DOTS, tidy, type DotReadings } from '../fps/src/eyes/calibration';
 import { readEyes, type EyeReading, type Point, type Triple } from '../fps/src/eyes/reading';
-import { Fixation, Steering, apart, toHeading, toSpot, wrap, type Heading, type SteerOptions, type Target } from '../fps/src/eyes/steering';
-import { createRng } from '../src/util/rng';
+import { Fixation, apart, toHeading, toSpot, type Target } from '../fps/src/eyes/steering';
+import { bell, play } from './eye-player';
 
 const DEG = Math.PI / 180;
 const W = 1920;
@@ -49,10 +49,6 @@ const PEOPLE: Person[] = [
   { scale: 31, iris: 2.1, lids: 1.7, offset: -0.05 },
   { scale: 47, iris: 2.8, lids: 2.6, offset: 0.06 },
 ];
-const bell = (seed: number): (() => number) => {
-  const rng = createRng(seed);
-  return () => Math.sqrt(-2 * Math.log(1 - rng())) * Math.cos(Math.PI * 2 * rng());
-};
 const dotsOf = (person: Person, noise: () => number, pose = SEATED): DotReadings[] =>
   DOTS.map((dot) => {
     const at = { x: dot.x * W, y: dot.y * H };
@@ -179,60 +175,6 @@ describe('gaze directions', () => {
   });
 });
 
-/**
- * Plays the steering against a pretend player. Their eyes trail behind a moving
- * picture, the camera adds its own delay and noise, and its readings are off by
- * a fixed amount, as they are in life.
- */
-function play(o: {
-  look: (t: number) => Heading;
-  /** Looks at a fixed place on the page instead, this far from its middle. */
-  page?: Heading;
-  targets?: (t: number) => Target[];
-  options?: Partial<SteerOptions>;
-  seconds: number;
-  noise?: number;
-  bias?: Heading;
-  eyeLag?: number;
-  shut?: (t: number) => boolean;
-  start?: Heading;
-}): { t: number; view: Heading; locked: string | null }[] {
-  const options: SteerOptions = { speed: 1, help: 1, error: 5 * DEG, aside: 0, ...o.options };
-  const noise = bell(21);
-  const steering = new Steering();
-  const gaze = new Fixation();
-  const view = { yaw: o.start?.yaw ?? 0, pitch: o.start?.pitch ?? 0 };
-  const views: { t: number; yaw: number; pitch: number }[] = [];
-  const log: { t: number; view: Heading; locked: string | null }[] = [];
-  const at = (t: number): Heading => [...views].reverse().find((v) => v.t <= t) ?? views[0] ?? view;
-  const dt = 1 / 60;
-  const cameraDelay = 0.07;
-  for (let i = 0; i < o.seconds * 60; i++) {
-    const t = i * dt;
-    views.push({ t, ...view });
-    if (i % 2 === 0) {
-      const taken = t - cameraDelay;
-      if (taken > 0 && !o.shut?.(taken)) {
-        // Where on the page the eyes rest: where the thing was a moment ago.
-        const then = at(taken - (o.eyeLag ?? 0.12));
-        const want = o.look(taken);
-        const shown = at(taken);
-        const off = o.page ? { ...o.page } : { yaw: wrap(want.yaw - then.yaw), pitch: want.pitch - then.pitch };
-        const edge = 47 * DEG;
-        off.yaw = Math.max(-edge, Math.min(edge, off.yaw));
-        const n = (o.noise ?? 1) * DEG;
-        options.aside = off.yaw + noise() * n;
-        gaze.push({ yaw: shown.yaw + off.yaw + (o.bias?.yaw ?? 0) + noise() * n, pitch: shown.pitch + off.pitch + (o.bias?.pitch ?? 0) + noise() * n }, t * 1000);
-      }
-    }
-    const fresh = t * 1000 - gaze.seen < 330;
-    const turn = steering.step(view, fresh ? gaze.at : null, o.targets?.(t) ?? [], options, t * 1000 + 1, dt);
-    view.yaw += turn.yaw;
-    view.pitch += turn.pitch;
-    log.push({ t, view: { ...view }, locked: steering.locked });
-  }
-  return log;
-}
 const foe = (id: string, yaw: number, pitch = 0, size = 3): Target => ({ id, yaw: yaw * DEG, pitch: pitch * DEG, size: size * DEG, pull: 1 });
 
 describe('steering by eye', () => {
@@ -306,6 +248,12 @@ describe('steering by eye', () => {
     const near = (pull: number): string | null => play({ look: () => ({ yaw: 0, pitch: 0 }), targets: () => [{ ...foe('idle', 8), pull }], noise: 0.3, seconds: 1 }).at(-1)!.locked;
     expect(near(1)).toBe('idle');
     expect(near(0.5)).toBeNull();
+  });
+
+  it('reaches a little further for a creature when the player fires', () => {
+    const at = (firing: boolean): string | null => play({ look: () => ({ yaw: 0, pitch: 0 }), targets: () => [foe('near', 11.5)], options: { firing }, noise: 0.3, seconds: 1 }).at(-1)!.locked;
+    expect(at(false)).toBeNull();
+    expect(at(true)).toBe('near');
   });
 
   it('leaves creatures alone when aim help is off', () => {

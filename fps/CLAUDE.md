@@ -34,6 +34,7 @@ fps/src/
     aim           #   joins those to the game: which creatures can be picked, H to recentre, slow self-correction
     setup         #   the screens: camera, dots, check
     memory        #   what was learned, kept in the browser for the next visit
+    tuning        #   pure: measures how this player's eyes behave in practice and picks settings to suit
   rules/        # pure: valley (terrain and layout), collision, movement, vitals, noise
   game/         # game (one run), foe, brains (creature behavior), events, save, range (target practice)
   gfx/          # what is drawn
@@ -71,8 +72,10 @@ fps/src/
 - The bare ground is lowered behind the scanned cliffs only as drawn; the height the player walks on comes from `rules/valley.ts` alone.
 - **Webcam pictures never leave the page.** They go to the worker, become about twenty numbers, and are closed. Only the fitted numbers are stored, under `tamerunner-fps-eyes`: no pictures and no readings. "Forget my eyes" in the settings deletes them. The face finder (MediaPipe) reports usage to Google by default, so `eyes/worker.ts` cuts the worker off from the network; keep that when updating the package, and check in the browser that no outside request is made.
 - The package version is pinned. Its engine comes from `node_modules` at build time; its model is `fps/public/eyes/face_landmarker.task`. Both load only when the player turns eye aiming on.
-- A gaze reading is about a tenth of a second old and a few degrees off, and eyes trail behind a moving view. `EyeAim` therefore judges each reading against the view as it was when the picture was taken, and `Steering` damps by how fast the view turns. `tests/fps-eyes.test.ts` plays this against a simulated player with late, noisy eyes: run it after any change to those numbers.
+- A gaze reading is about a tenth of a second old and a few degrees off, and eyes trail behind a moving view. `EyeAim` therefore judges each reading against the view the eyes were really seeing: the one shown when the picture was taken, less the player's own trail. Get that wrong and the view swings past; `Steering` only damps what is left. `tests/fps-eyes.test.ts` plays this against a simulated player with late, noisy eyes: run it after any change to those numbers.
 - **Target practice** (`game/range.ts`) runs on a `Game` of its own with no creatures and no saving. Its still round labels eye readings with the place of a known target; `EyeAim.study` refits from them and keeps the result only if it beats the calibration the round began with, on targets it was not shown. Never report a gain measured any other way. `Calibration.error` sets how far the aim is drawn to creatures and how much stillness the middle has, so better accuracy makes play tighter by itself.
+- **Tuning** (`eyes/tuning.ts`): the live round of practice measures the player's trail, `Calibration.spread` holds their sideways and up-and-down misses apart, and `bestSpeed` rehearses every sensitivity on a model of that player and keeps the fastest that stays steady. `eyeAuto` ends as soon as the player moves the slider, and practice must then leave it alone. Choosing a fitting style per player was tried and made no difference.
+- Practice targets take shots through `Game.catchShot`, asked along each stretch a shot flies. Checking shots after the step missed targets close in front of rock.
 - Everything the mouse does except looking must also have a key, and menus must work from the keyboard.
 - On a page inside a frame the camera needs the host's permission (on claude.ai, the artifact's `camera` capability). Allowing it reloads the page there; `wasAsked` picks setup up again.
 - Shaders: anything raised to a power must not go below zero (it shows as black specks).
